@@ -1,4 +1,4 @@
-from booxctl.watch import INTERESTING, new_dirs
+from booxctl.watch import INTERESTING, new_dirs, new_lines
 
 
 def test_new_dirs_only_unpulled_stamps():
@@ -24,3 +24,15 @@ def test_up_survives_connect_timeout(tmp_path, monkeypatch):
         raise subprocess.TimeoutExpired(a[0], k.get("timeout", 0))
     monkeypatch.setattr(watch.subprocess, "run", hang)
     assert watch.Watch("10.0.0.2", tmp_path).up() is False
+
+
+def test_interesting_keeps_tablet_events_and_shim():
+    assert INTERESTING.search("11-28 14:00:01.000 I/boox-event( 600): bat=80% screen off suspends=3/1")
+    assert INTERESTING.search("11-28 14:00:01.000 I/boox-epdc( 1791): profile dark")
+
+
+def test_new_lines_reads_only_growth_and_handles_rotation():
+    lines, off = new_lines("a\nb\n", 0)
+    assert lines == ["a", "b"] and off == 4
+    assert new_lines("a\nb\nc\n", off) == (["c"], 6)
+    assert new_lines("x\n", 6) == (["x"], 2)          # rotated: shorter file, read from start

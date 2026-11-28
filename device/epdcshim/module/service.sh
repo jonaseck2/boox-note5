@@ -41,19 +41,24 @@ max=$(cat /sys/class/backlight/onyx_bl_br/max_brightness 2>/dev/null || echo 28)
 pmax=$(cat /sys/class/backlight/panel0-backlight/max_brightness 2>/dev/null || echo 255)
 ctmax=$(cat /sys/class/backlight/onyx_bl_ct/max_brightness 2>/dev/null || echo 24)
 last=; lastct=; n=0
-# 4) Touch: prevent, detect, recover. See docs/runbooks/device-facts.md "Touchscreen lost".
-#    Cause (2026-11-22, live): the kernel tries to suspend every 60 s and never succeeds
-#    (suspend_stats success 0, failed_suspend_late, pending wakeup source wacom_irq_wakelock). On one
-#    of those attempts the cyttsp5 PM notifier powers the controller off ("onyx_tp_power:power off
-#    success") and nothing powers it on again: drv_irq DISABLED, sleep_status off, touch dead.
-#    a) Prevent: hold a kernel wakelock, so the futile suspend attempts stop. They never succeeded,
-#       so this costs no sleep. persist.boox.nosuspend=0 turns it off.
-#    b) Recover: while the screen is on, check the driver every 2 s. Two bad checks in a row ->
-#       unbind and bind the driver (re-probe powers the controller on; verified on the dead state,
-#       2026-11-22). At most once per 20 s. Every recovery is logged to /data/adb/boox_touch.log.
-[ "$(getprop persist.boox.nosuspend)" = 0 ] || echo boox_nosuspend > /sys/power/wake_lock
+# 4) Deep sleep, touch and pen. See docs/runbooks/device-facts.md "Deep sleep" and "Touchscreen lost".
+#    The kernel can only deep-sleep with the pen driver unbound: wacom_ts raises wacom_irq_wakelock
+#    on its own way into suspend (0 pen IRQs), which aborted every attempt (success 0 in 2 days,
+#    battery 1.0-1.2 %/h screen off). Unbound: suspend succeeds (2026-11-28: 12 of 12 after Wi-Fi
+#    wakes). The touch driver's PM notifier powers its controller off on suspend and may never power
+#    it on again, so touch is unbound too. Screen off -> unbind both; screen on -> bind both (touch
+#    probe ~1.3 s, in the background so the light reacts at once). Waking by pen is lost, the power
+#    key and the cover still wake. persist.boox.deepsleep=0 keeps both bound and holds a wakelock
+#    instead (the 2026-11-22 behaviour).
+#    Safety net: while the screen is on, check the touch driver every 2 s; after 2 bad reads unbind
+#    and bind it, at most once per 20 s. Logged to /data/adb/boox_touch.log and logcat boox-touch.
 TP=/sys/bus/i2c/devices/2-0024
 TPD=/sys/bus/i2c/drivers/cyttsp5_i2c_adapter
+WPD=/sys/bus/i2c/drivers/wacom_ts
+DEEP=1; [ "$(getprop persist.boox.deepsleep)" = 0 ] && { DEEP=0; echo boox_nosuspend > /sys/power/wake_lock; }
+inputs() {   # bind|unbind both input drivers
+  echo 2-0024 > $TPD/$1 2>/dev/null; echo 0-0009 > $WPD/$1 2>/dev/null
+}
 bad=0; t=0; tfix=-100
 touch_recover() {
   { echo "== $(date) touch dead (drv_irq: $1, sleep_status: $2): rebinding driver"
@@ -61,13 +66,38 @@ touch_recover() {
     dmesg | grep -E "ONYX_TP|PM: (suspend|late)" | tail -20
     echo 2-0024 > $TPD/unbind; sleep 1; echo 2-0024 > $TPD/bind; sleep 3
     echo "after: $(head -n1 $TP/drv_irq) / $(cat $TP/sleep_status)"; } >> /data/adb/boox_touch.log 2>&1
-  log -t boox-touch "touch dead ($1 / $2), driver rebound: $(head -n1 $TP/drv_irq) / $(cat $TP/sleep_status)"
+  r="$(head -n1 $TP/drv_irq) / $(cat $TP/sleep_status)"
+  log -t boox-touch "touch dead ($1 / $2), driver rebound: $r"; ev "touch dead ($1 / $2), rebound: $r"
 }
+
+# 5) Event log on the tablet, so periods away from the Mac's Wi-Fi are not lost:
+#    /data/adb/boox_events.log (boot reason, screen on/off with battery, composer restarts, touch
+#    recoveries, hourly battery + suspend counts; rotated at 256 KB). Full logcat (main, system,
+#    crash, kernel) persists to /data/misc/logd through logd's logpersist. booxctl watch pulls both.
+EV=/data/adb/boox_events.log
+ev() {
+  read bat < /sys/class/power_supply/battery/capacity 2>/dev/null
+  echo "$(date '+%F %T') bat=$bat% $*" >> $EV
+  log -t boox-event "bat=$bat% $*"
+}
+[ -f $EV ] && [ $(stat -c %s $EV) -gt 262144 ] && mv -f $EV $EV.1
+setprop persist.logd.logpersistd.buffer main,system,crash,kernel
+setprop persist.logd.logpersistd.size 40
+setprop persist.logd.logpersistd logcatd
+ev "boot reason=$(getprop sys.boot.reason) uptime=$(cut -d' ' -f1 /proc/uptime)s deepsleep=$DEEP"
+cpid=$(pidof vendor.qti.hardware.display.composer-service)
 while true; do
   read p < "$PANEL" 2>/dev/null || p=0
   case "$p" in ''|*[!0-9]*) p=0 ;; esac
   if [ "$p" != "$last" ]; then
     echo $(( p * max / pmax )) > "$BR"
+    if [ "$p" = 0 ]; then                  # screen off
+      ev "screen off suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
+      [ $DEEP = 1 ] && inputs unbind
+    elif [ "$last" = 0 ]; then             # screen on
+      [ $DEEP = 1 ] && inputs bind &
+      ev "screen on suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
+    fi
     last=$p
   fi
   n=$(( (n + 1) % 8 ))
@@ -84,6 +114,8 @@ while true; do
     [ "$ct" -gt "$ctmax" ] && ct=$ctmax
     if [ "$ct" != "$lastct" ]; then echo "$ct" > "$CT"; lastct=$ct; fi
     t=$((t + 1))                           # touch check (builtins only)
+    [ -d /proc/$cpid ] || { n2=$(pidof vendor.qti.hardware.display.composer-service); ev "composer restarted: pid $cpid -> $n2"; cpid=$n2; }
+    [ $((t % 1800)) = 0 ] && ev "hourly uptime=$(cut -d' ' -f1 /proc/uptime)s suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
     if [ "$p" != 0 ]; then
       irq=; ss=; read irq < $TP/drv_irq 2>/dev/null; read ss < $TP/sleep_status 2>/dev/null
       case "$irq/$ss" in *DISABLED*|*/off) bad=$((bad + 1)) ;; *) bad=0 ;; esac

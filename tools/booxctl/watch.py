@@ -1,9 +1,13 @@
 """Continuous monitoring of the tablet over adb-over-Wi-Fi.
 
-Loop: keep `adb connect host:5555` alive; log every up/down transition; stream crash-relevant
-logcat lines; after each (re)connect, pull panic logs the module saved from pstore
-(/data/adb/boox_crash/<stamp>/, see device/epdcshim/module/post-fs-data.sh) and the guard log.
-Everything lands in <out>/events.log, <out>/logcat.log and <out>/crash/<stamp>/.
+Every poll_s (300 s): connect, sync, disconnect. No live stream: every packet to the tablet wakes it
+from deep sleep (WLAN wake-on-packet), and a live logcat stream kept it awake in a feedback loop
+(2026-11-28: 52 of 52 wakes were WLAN). The tablet keeps its own records while out of reach
+(device/epdcshim/module/service.sh section 5), so a sync picks up where the last one stopped:
+- new lines of /data/adb/boox_events.log -> TABLET events
+- crash-relevant logcat lines since the last sync (logpersist files after a gap, ring buffer otherwise)
+- new pstore panic records (/data/adb/boox_crash/<stamp>/, post-fs-data.sh) and the guard log
+Everything lands in <out>/events.log, <out>/device-events.log, <out>/logcat.log, <out>/crash/<stamp>/.
 """
 import re
 import subprocess
@@ -13,9 +17,17 @@ from pathlib import Path
 
 # Lines worth keeping from a full logcat: fatal signals, ANRs, the shim, SF/composer, input, power.
 INTERESTING = re.compile(
-    r"( F |FATAL|boox-touch|Fatal signal|ANR in|tombstone|libbooxepdc|epdc|SurfaceFlinger|composer|"
+    r"( F |FATAL|boox-touch|boox-event|boox-epdc|Fatal signal|ANR in|tombstone|libbooxepdc|epdc|SurfaceFlinger|composer|"
     r"DisplayPowerController|PowerManagerService.*(sleep|wake)|am_crash|am_anr|lowmemorykiller|"
     r"WindowManager.*(Display|Dozing))", re.I)
+
+
+def new_lines(text: str, offset: int) -> tuple[list[str], int]:
+    """Lines of a growing device file past byte offset; a shorter file means it rotated: read all."""
+    data = text.encode()
+    if len(data) < offset:
+        offset = 0
+    return data[offset:].decode(errors="replace").splitlines(), len(data)
 
 
 def new_dirs(remote_listing: str, have: set[str]) -> list[str]:
@@ -31,7 +43,8 @@ class Watch:
         self.adb_bin = adb
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "crash").mkdir(exist_ok=True)
-        self.logcat = None
+        self.ev_offset = None          # byte offset into boox_events.log; None = first sync
+        self.last_log = None           # logcat timestamp of the last synced line
 
     def event(self, msg: str):
         line = f"{datetime.now().isoformat(timespec='seconds')} {msg}"
@@ -47,9 +60,6 @@ class Watch:
             return None
 
     def up(self) -> bool:
-        r = self.adb("shell", "echo ok", timeout=10)
-        if r is not None and r.returncode == 0 and b"ok" in r.stdout:
-            return True
         try:
             subprocess.run([self.adb_bin, "connect", self.target], capture_output=True, timeout=15)
         except (subprocess.TimeoutExpired, OSError):
@@ -57,11 +67,17 @@ class Watch:
         r = self.adb("shell", "echo ok", timeout=10)
         return r is not None and r.returncode == 0 and b"ok" in r.stdout
 
-    def su(self, cmd: str) -> str:
-        r = self.adb("shell", f"/debug_ramdisk/su -c '{cmd}'")
+    def disconnect(self):
+        try:
+            subprocess.run([self.adb_bin, "disconnect", self.target], capture_output=True, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+    def su(self, cmd: str, timeout=60) -> str:
+        r = self.adb("shell", f"/debug_ramdisk/su -c '{cmd}'", timeout=timeout)
         return r.stdout.decode(errors="replace") if r else ""
 
-    def harvest(self):
+    def crashes(self):
         have = {p.name for p in (self.out / "crash").iterdir()}
         for d in new_dirs(self.su("ls -1 /data/adb/boox_crash"), have):
             dst = self.out / "crash" / d
@@ -75,61 +91,55 @@ class Watch:
                           if re.search(r"Kernel panic|Unable to handle|BUG:|Internal error", l)), "?")
             self.event(f"PANIC LOG {d}: {cause}")
         (self.out / "guard.log").write_text(self.su("cat /data/adb/boox_guard.log"), encoding="utf-8")
-        boot = self.adb("shell", "cat /proc/uptime")
-        if boot and boot.returncode == 0:
-            self.event(f"uptime {boot.stdout.decode().split()[0]}s")
+        (self.out / "touch.log").write_text(self.su("cat /data/adb/boox_touch.log"), encoding="utf-8")
 
-    def start_logcat(self):
-        if self.logcat and self.logcat.poll() is None:
-            return
-        self.logcat = subprocess.Popen([self.adb_bin, "-s", self.target, "logcat", "-v", "time",
-                                        "-b", "main,system,crash,events", "-T", "1"],
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    def tablet_events(self):
+        text = self.su("cat /data/adb/boox_events.log 2>/dev/null")
+        first = self.ev_offset is None
+        lines, self.ev_offset = new_lines(text, self.ev_offset or 0)
+        with open(self.out / "device-events.log", "a", encoding="utf-8") as f:
+            for l in (lines[-20:] if first else lines):   # first sync: show only the recent tail
+                f.write(l + "\n")
+                self.event("TABLET " + l)
 
-    def drain_logcat(self, budget_s: float):
-        # Blocking readline on a pipe; good enough: logcat emits steadily while the device is up.
-        end = time.time() + budget_s
+    def logcat(self, after_gap: bool):
+        pat = INTERESTING.pattern.replace("'", "")
+        if after_gap:   # the ring buffer may have wrapped while out of reach: read logpersist files
+            src = "cat $(ls -r /data/misc/logd/logcat* 2>/dev/null)"
+        else:
+            src = f"logcat -d -v time -T \"{self.last_log}\"" if self.last_log else "logcat -d -v time -t 500"
+        out = self.su(f"{src} 2>/dev/null | grep -i -E \"{pat}\"", timeout=120)
         with open(self.out / "logcat.log", "a", encoding="utf-8") as f:
-            while time.time() < end and self.logcat and self.logcat.poll() is None:
-                line = self.logcat.stdout.readline().decode(errors="replace")
-                if not line:
-                    break
-                if INTERESTING.search(line):
-                    f.write(line)
-                    f.flush()
-                    if re.search(r"Fatal signal|FATAL EXCEPTION|ANR in", line):
-                        self.event("APP/NATIVE CRASH: " + line.strip()[:200])
-                    elif "boox-touch" in line:
-                        self.event("TOUCH RECOVERED: " + line.strip()[:200])
+            for line in out.splitlines():
+                f.write(line + "\n")
+                if re.search(r"Fatal signal|FATAL EXCEPTION|ANR in", line):
+                    self.event("APP/NATIVE CRASH: " + line.strip()[:200])
+                elif "boox-touch" in line:
+                    self.event("TOUCH RECOVERED: " + line.strip()[:200])
+        stamps = re.findall(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})", out, re.M)
+        if stamps:
+            self.last_log = stamps[-1]
 
-    def run(self, poll_s: float = 5):
+    def run(self, poll_s: float = 300):
         # The watcher must outlive whatever the tablet does: log an unexpected error and keep going.
+        was_up, down_since = None, None
         while True:
             try:
-                self._run(poll_s)
+                ok = self.up()
+                if ok:
+                    gap = was_up is not True
+                    if gap:
+                        self.event(f"UP {self.target}" + (f" after {int(time.time() - down_since)}s down" if down_since else ""))
+                        self.crashes()
+                    self.tablet_events()
+                    self.logcat(after_gap=gap)
+                    self.disconnect()
+                elif was_up is not False:
+                    down_since = time.time()
+                    self.event(f"DOWN {self.target}")
+                was_up = ok
             except KeyboardInterrupt:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.event(f"WATCH ERROR {type(e).__name__}: {e}")
-                time.sleep(poll_s)
-
-    def _run(self, poll_s: float):
-        was_up = None
-        down_since = None
-        while True:
-            ok = self.up()
-            if ok and was_up is not True:
-                gap = f" after {int(time.time() - down_since)}s down" if down_since else ""
-                self.event(f"UP {self.target}{gap}")
-                self.harvest()
-                self.start_logcat()
-            elif not ok and was_up is not False:
-                down_since = time.time()
-                self.event(f"DOWN {self.target}")
-                if self.logcat:
-                    self.logcat.kill()
-            was_up = ok
-            if ok:
-                self.drain_logcat(poll_s)
-            else:
-                time.sleep(poll_s)
+            time.sleep(poll_s)

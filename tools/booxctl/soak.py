@@ -18,7 +18,9 @@ def touch_ok(out: str) -> bool:
 
 def run(target: str, cycles: int = 20, off_s: float = 30, log=print) -> int:
     def sh(cmd: str, timeout: float = 20) -> str:
-        try:
+        try:   # reconnect first: booxctl watch disconnects Wi-Fi adb after each sync
+            if ":" in target:
+                subprocess.run(["adb", "connect", target], capture_output=True, timeout=15)
             r = subprocess.run(["adb", "-s", target, "shell", cmd], capture_output=True, text=True, timeout=timeout)
             return r.stdout
         except subprocess.TimeoutExpired:
