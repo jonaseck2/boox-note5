@@ -73,7 +73,9 @@ def main(argv=None):
     dev = None if a.cmd == "release" else Device(Runner())   # release needs no tablet (CI)
     if a.cmd == "audit":
         from . import audit
-        audit.run(dev, a.dir)
+        cf = Path.home() / "boox-backups" / "camera-corners.json"
+        from . import vision
+        audit.run(dev, a.dir, corners=vision.load_calibration(cf) if cf.exists() else None)
         return 0
     if a.cmd == "wallpaper":
         import tempfile

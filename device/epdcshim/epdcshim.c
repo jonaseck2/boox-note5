@@ -209,11 +209,16 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
      * 3 = an already-mapped buffer (alpha 0xFE) with different content (diff only, never re-map). */
     enum { B = 32 };
     static u32 band[B][1920];
-    static unsigned char st[B], photo[1920 / B + 1];
+    static unsigned char st[B], photo[1920 / B + 1], darkbg[1920 / B + 1];
     int adaptive = prop_int("persist.boox.lut.adaptive", 1), pct = prop_int("persist.boox.lut.photo_pct", 35);
     int bold = prop_int("persist.boox.lut.bold", 1);
+    // Outlines (mirrored by tools/booxctl/audit.py edges): Material draws containers in near-white tiers
+    // (238 page, 249 card, 255 white) that the text curve maps to one white, so buttons vanish. Where two
+    // FLAT near-white surfaces meet, draw edge_level. Antialiased text is not flat, so it is untouched.
+    int edges = prop_int("persist.boox.lut.edges", 1) && !g_dark;
+    u32 elev = (u32)prop_int("persist.boox.lut.edge_level", 140);
     u32 plo = g_dark ? (u32)prop_int("persist.boox.lut.dark_photo_lo", 72) : 48;
-    u32 ntiles = (w + B - 1) / B;
+    u32 ntiles = (w + B - 1) / B, e_h = e->h;
     for (u32 yb = 0; yb < e->h; yb += B) {
         u32 nb = e->h - yb < B ? e->h - yb : B;
         int any_new = 0;
@@ -229,16 +234,18 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
             else { st[r] = 2; any_new = 1; memcpy(pr, band[r], w * 4); }
         }
         if (tone && any_new) {
-            for (u32 t = 0; t < ntiles; t++) photo[t] = 0;
-            if (adaptive) {
-                for (u32 t = 0; t < ntiles; t++) {
-                    u32 xs = t * B, xe = xs + B < w ? xs + B : w, n = 0, mid = 0;
-                    for (u32 r = 0; r < nb; r += 2) {
-                        const u32 *pr = (const u32 *)(g_raw + (unsigned long)(yb + r) * rowb);
-                        for (u32 x = xs; x < xe; x += 2) { u32 l = luma(pr[x]); n++; mid += l >= plo && l <= 208; }
-                    }
-                    photo[t] = n && mid * 100 > (u32)pct * n;
+            // Per tile: photo test, and the background polarity for the bold pass. A tile whose mean luma
+            // is below 128 is light-on-dark (Material active tiles, sliders, dark buttons): its bold keeps
+            // the lighter neighbour, else the darker-neighbour pass erases light text (2026-11-28, QS:
+            // 5753 of the text-box pixels mapped to 0, camera: labels gone).
+            for (u32 t = 0; t < ntiles; t++) {
+                u32 xs = t * B, xe = xs + B < w ? xs + B : w, n = 0, mid = 0, sum = 0;
+                for (u32 r = 0; r < nb; r += 2) {
+                    const u32 *pr = (const u32 *)(g_raw + (unsigned long)(yb + r) * rowb);
+                    for (u32 x = xs; x < xe; x += 2) { u32 l = luma(pr[x]); n++; sum += l; mid += l >= plo && l <= 208; }
                 }
+                photo[t] = adaptive && n && mid * 100 > (u32)pct * n;
+                darkbg[t] = n && sum < 128 * n;
             }
         }
         for (u32 r = 0; r < nb; r++) {
@@ -256,14 +263,28 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
                 // Embolden text/UI tiles: the darker of a pixel and its left neighbour, so 1-2 px web and
                 // Material strokes grow by 1 px (Chrome ignores Android's Bold text setting). Photos untouched.
                 // Dark profile: the lighter one, so light text on dark surfaces grows instead of thinning.
-                u32 edge = g_dark ? 0 : 255, prev = edge;
+                int prev = -1;                    // -1: no left neighbour (row start, after a photo pixel)
                 for (u32 x = 0; x < w; x++) {
                     u32 v;
-                    if (photo[x / B]) { v = g_lutp[luma(pr[x])]; prev = edge; }
+                    if (photo[x / B]) { v = g_lutp[luma(pr[x])]; prev = -1; }
                     else {
                         u32 c = g_lut[luma(pr[x])];
-                        v = bold && (g_dark ? prev > c : prev < c) ? prev : c;
-                        prev = c;
+                        v = bold && prev >= 0 && (g_dark || darkbg[x / B] ? (u32)prev > c : (u32)prev < c) ? (u32)prev : c;
+                        prev = (int)c;
+                    }
+                    if (edges && !photo[x / B] && x >= 2 && x + 1 < w && v > elev) {
+                        u32 c = luma(pr[x]), b = luma(pr[x - 1]);
+                        int e = c >= 230 && b >= 230 && (c > b ? c - b : b - c) >= 4 &&
+                                luma(pr[x - 2]) == b && luma(pr[x + 1]) == c;
+                        if (!e && y >= 2 && y + 1 < e_h) {
+                            const u32 *p1 = (const u32 *)(g_raw + (unsigned long)(y - 1) * rowb);
+                            const u32 *p2 = (const u32 *)(g_raw + (unsigned long)(y - 2) * rowb);
+                            const u32 *n1 = (const u32 *)(g_raw + (unsigned long)(y + 1) * rowb);
+                            u32 bu = luma(p1[x]);
+                            e = c >= 230 && bu >= 230 && (c > bu ? c - bu : bu - c) >= 4 &&
+                                luma(p2[x]) == bu && luma(n1[x]) == c;
+                        }
+                        if (e) v = elev;
                     }
                     tmp[x] = 0xFE000000u | v << 16 | v << 8 | v;
                 }

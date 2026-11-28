@@ -29,6 +29,21 @@ def dark_frame(luma: np.ndarray, p: dict, was_dark: bool = False) -> bool:
     return pct > p.get("dark_frac", 60) - (10 if was_dark else 0)
 
 
+def edges(luma: np.ndarray, lo: int = 230, step: int = 4) -> np.ndarray:
+    """Outline mask: the boundary between two FLAT near-white surfaces (Material surface tiers 238, 241-249,
+    255 all map to white under the text curve, so containers vanish into their background). A pixel is an
+    edge when it differs from its left (or upper) neighbour by >= step, both are >= lo, the neighbour equals
+    the pixel before it, and this pixel equals the one after it. Antialiased text edges are not flat on
+    both sides, so text is not outlined."""
+    l = luma.astype(np.int16)
+    m = np.zeros(l.shape, bool)
+    a, b, c, d = l[:, :-3], l[:, 1:-2], l[:, 2:-1], l[:, 3:]          # x-2, x-1, x, x+1
+    m[:, 2:-1] |= (abs(c - b) >= step) & (b >= lo) & (c >= lo) & (a == b) & (c == d)
+    a, b, c, d = l[:-3], l[1:-2], l[2:-1], l[3:]                      # y-2, y-1, y, y+1
+    m[2:-1] |= (abs(c - b) >= step) & (b >= lo) & (c >= lo) & (a == b) & (c == d)
+    return m
+
+
 def simulate(img_bgr: np.ndarray, p: dict) -> np.ndarray:
     """Predicted panel grey (uint8 HxW) for a BGR screencap, using the shim's lut.* props `p`.
     A mostly dark frame gets the dark profile: its own text curve, a higher photo threshold (Material
@@ -39,23 +54,29 @@ def simulate(img_bgr: np.ndarray, p: dict) -> np.ndarray:
     dark = dark_frame(luma, p)
     lo = p.get("dark_photo_lo", 72) if dark else 48
     photo = np.zeros((h, w), bool)
-    if p.get("adaptive", 1):
-        for y0 in range(0, h, B):
-            band = luma[y0:y0 + B:2]
-            for x0 in range(0, w, B):
-                t = band[:, x0:x0 + B:2]
-                if t.size and (np.count_nonzero((t >= lo) & (t <= 208)) * 100 > p.get("pct", 35) * t.size):
-                    photo[y0:y0 + B, x0:x0 + B] = True
+    darkbg = np.zeros((h, w), bool)        # light-on-dark tile: bold keeps the lighter neighbour
+    for y0 in range(0, h, B):
+        band = luma[y0:y0 + B:2]
+        for x0 in range(0, w, B):
+            t = band[:, x0:x0 + B:2]
+            if not t.size:
+                continue
+            if p.get("adaptive", 1) and np.count_nonzero((t >= lo) & (t <= 208)) * 100 > p.get("pct", 35) * t.size:
+                photo[y0:y0 + B, x0:x0 + B] = True
+            if int(t.astype(np.int64).sum()) < 128 * t.size:
+                darkbg[y0:y0 + B, x0:x0 + B] = True
     if dark:
         text = _lut(p.get("dark_black", 20), p.get("dark_white", 180))[luma]
     else:
         text = _lut(p.get("black", 40), p.get("white", 235))[luma]
     out = np.where(photo, _lut(p.get("pblack", 16), p.get("pwhite", 245))[luma], text)
     if p.get("bold", 1):
-        edge = 0 if dark else 255                       # neutral value after a photo pixel / row start
-        prev = np.full_like(text, edge)
-        prev[:, 1:] = np.where(photo[:, :-1], edge, text[:, :-1])
-        out = np.where(photo, out, np.maximum(text, prev) if dark else np.minimum(text, prev))
+        prev = text.copy()                              # no left neighbour (row start, after a photo pixel): itself
+        prev[:, 1:] = np.where(photo[:, :-1], text[:, 1:], text[:, :-1])
+        lighter = np.ones_like(darkbg) if dark else darkbg
+        out = np.where(photo, out, np.where(lighter, np.maximum(text, prev), np.minimum(text, prev)))
+    if p.get("edges", 1) and not dark:
+        out = np.where(edges(luma) & ~photo, np.minimum(out, p.get("edge_level", 140)), out)
     return out.astype(np.uint8)
 
 
@@ -79,6 +100,79 @@ def score(pred: np.ndarray, bounds) -> dict:
     else:
         v = "ok"
     return {"contrast": con, "ink": ink, "paper": paper, "verdict": v}
+
+
+def align(cam: np.ndarray, pred: np.ndarray) -> np.ndarray:
+    """Refine the corner warp (accurate to ~60-80 px, 2026-11-28) by ECC registration of the camera frame
+    onto the predicted panel image, at quarter scale. Falls back to the unrefined frame."""
+    import cv2
+    q = lambda a: cv2.resize(a, (a.shape[1] // 4, a.shape[0] // 4)).astype(np.float32) / 255
+    m = np.eye(3, dtype=np.float32)
+    try:
+        _, m = cv2.findTransformECC(q(pred), q(cam), m, cv2.MOTION_HOMOGRAPHY,
+                                    (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-5), None, 5)
+    except cv2.error:
+        return cam
+    s = np.diag([4, 4, 1]).astype(np.float32)
+    full = s @ m @ np.linalg.inv(s)
+    return cv2.warpPerspective(cam, full, (cam.shape[1], cam.shape[0]),
+                               flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderValue=255)
+
+
+CAM_SIGMA = 3.0   # camera blur in screencap px: makes the expected/camera ratio median 1.03 (2026-11-28)
+
+
+def expected_camera(pred: np.ndarray, cam: np.ndarray) -> np.ndarray:
+    """What the camera would see if the panel showed exactly `pred`: blurred to the camera's sharpness and
+    scaled into this frame's grey range (1st..99th percentile)."""
+    import cv2
+    b = cv2.GaussianBlur(pred.astype(np.float32), (0, 0), CAM_SIGMA)
+    lo, hi = np.percentile(cam, 1), np.percentile(cam, 99)
+    return (lo + (hi - lo) * b / 255).astype(np.uint8)
+
+
+def _box_contrast(img: np.ndarray, bounds, pad: int = 6) -> int:
+    x0, y0, x1, y1 = bounds
+    h, w = img.shape
+    c = img[max(y0 - pad, 0):min(y1 + pad, h), max(x0 - pad, 0):min(x1 + pad, w)].ravel()
+    return int(np.percentile(c, 90)) - int(np.percentile(c, 5)) if c.size else 0
+
+
+def score_camera(cam: np.ndarray, bounds, expected: np.ndarray | None = None) -> dict:
+    """Camera contrast of an element (90th - 5th percentile of its padded box on the rectified frame) and,
+    with `expected`, its ratio to what a perfect panel would give. Small text has low camera contrast
+    even when perfect (blur), so only the ratio says the panel lost contrast: < 0.5 vanishes, < 0.7 low."""
+    con = _box_contrast(cam, bounds)
+    out = {"cam_contrast": con}
+    if expected is not None:
+        e = _box_contrast(expected, bounds)
+        if e >= 15:
+            r = round(con / e, 2)
+            out.update(cam_ratio=r, cam_verdict="vanishes" if r < 0.5 else "low" if r < 0.7 else "ok")
+    return out
+
+
+def rescore(out_dir: Path) -> dict:
+    """Recompute every element's scores from a finished run's saved files (xml, pred, cam)."""
+    import cv2
+    out_dir = Path(out_dir)
+    rep = json.loads((out_dir / "report.json").read_text())
+    for s in rep["screens"]:
+        name = s["name"]
+        pred = cv2.imread(str(out_dir / f"{name}.pred.png"), cv2.IMREAD_GRAYSCALE)
+        cam = cv2.imread(str(out_dir / f"{name}.cam.jpg"), cv2.IMREAD_GRAYSCALE)
+        ex = expected_camera(pred, cam) if cam is not None else None
+        items = []
+        for n in nodes((out_dir / f"{name}.xml").read_text()):
+            n.update(score(pred, n["bounds"]))
+            if cam is not None:
+                n.update(score_camera(cam, n["bounds"], ex))
+            items.append(n)
+        s["all"] = items
+        s["elements"] = len(items)
+        s["flagged"] = [n for n in items if n["verdict"] != "ok" or n.get("cam_verdict", "ok") != "ok"]
+    (out_dir / "report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
+    return rep
 
 
 def nodes(xml: str) -> list:
@@ -125,6 +219,13 @@ SCREENS = [
     ("contacts", "am start -n com.android.contacts/.activities.PeopleActivity"),
     ("keyboard", "am start -a android.intent.action.VIEW -d https://www.google.com -n com.android.chrome/com.google.android.apps.chrome.Main; sleep 4; input tap 936 140"),
     ("storytel", "am start -n grit.storytel.app/.MainActivity"),
+    ("power-menu", "input keyevent --longpress POWER"),
+    ("settings-sound", "am start -a android.settings.SOUND_SETTINGS"),
+    ("settings-notifications", "am start -a android.settings.NOTIFICATION_SETTINGS"),
+    ("settings-security", "am start -a android.settings.SECURITY_SETTINGS"),
+    ("web-commons-potd", "am start -a android.intent.action.VIEW -d https://commons.wikimedia.org/wiki/Commons:Picture_of_the_day -n com.android.chrome/com.google.android.apps.chrome.Main"),
+    ("web-wikipedia-article", "am start -a android.intent.action.VIEW -d https://en.wikipedia.org/wiki/Mount_Fuji -n com.android.chrome/com.google.android.apps.chrome.Main"),
+    ("web-image-search", "am start -a android.intent.action.VIEW -d 'https://www.google.com/search?q=landscape+photography&udm=2' -n com.android.chrome/com.google.android.apps.chrome.Main"),
 ]
 
 
@@ -138,7 +239,10 @@ def props(dev) -> dict:
     return out
 
 
-def run(dev, out_dir: Path, screens=SCREENS, log=print) -> dict:
+def run(dev, out_dir: Path, screens=SCREENS, log=print, corners=None) -> dict:
+    """corners: camera panel corners (booxctl calibrate). With them, each screen also gets a rectified
+    camera frame (<name>.cam.jpg) and camera contrast per element, the ground truth the prediction misses
+    (panel physics: large dark fills render mid-grey, 2026-11-28)."""
     import cv2
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -155,12 +259,23 @@ def run(dev, out_dir: Path, screens=SCREENS, log=print) -> dict:
         img = cv2.imread(str(out_dir / f"{name}.png"))
         pred = simulate(img, p)
         cv2.imwrite(str(out_dir / f"{name}.pred.png"), pred)
+        cam = None
+        if corners is not None:
+            from . import camera, vision
+            time.sleep(2.5)                        # let the idle clean land: measure what the owner sees
+            frame = camera.capture(out_dir / f"{name}.camraw.jpg")
+            cam = align(vision.warp_to_screen(cv2.imread(str(frame)), corners=corners), pred)
+            cv2.imwrite(str(out_dir / f"{name}.cam.jpg"), cam, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            (out_dir / f"{name}.camraw.jpg").unlink(missing_ok=True)
+        ex = expected_camera(pred, cam) if cam is not None else None
         items = []
         for n in nodes(xml):
             n.update(score(pred, n["bounds"]))
+            if cam is not None:
+                n.update(score_camera(cam, n["bounds"], ex))
             items.append(n)
-        bad = [n for n in items if n["verdict"] != "ok"]
-        report["screens"].append({"name": name, "elements": len(items), "flagged": bad})
+        bad = [n for n in items if n["verdict"] != "ok" or n.get("cam_verdict", "ok") != "ok"]
+        report["screens"].append({"name": name, "elements": len(items), "flagged": bad, "all": items})
         log(f"{name}: {len(items)} elements, {len(bad)} flagged")
     (out_dir / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
     return report

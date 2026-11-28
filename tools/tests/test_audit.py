@@ -71,9 +71,21 @@ def test_dark_frame_dark_grey_card_is_not_a_photo():
     assert pred[40, 40] == (60 - 20) * 255 // 160        # text curve, not the photo curve
 
 
-def test_auto_dark_off_keeps_light_curve():
+def test_auto_dark_off_keeps_light_curve_but_not_the_light_stroke_loss():
     pred = audit.simulate(_dark_page(), dict(DARK, auto_dark=0))
-    assert pred[5, 0] == 0 and pred[5, 10] == 0          # dark-dilating bold erases the 1 px light stroke
+    v = (180 - 40) * 255 // 195
+    # light curve on the surface; the dark tile's bold keeps the lighter neighbour, so the 1 px stroke stays
+    assert pred[5, 0] == 0 and pred[5, 10] == v and pred[5, 11] == v
+
+
+def test_dark_tile_in_light_frame_keeps_light_text():
+    """Quick Settings active tile: light label on a dark fill inside a mostly white frame (2026-11-28)."""
+    img = np.full((128, 128, 3), 255, np.uint8)
+    img[32:64, 32:64] = 36                               # dark tile fill, one 32 px shim tile
+    img[40:56, 44] = 218                                 # 1 px light label stroke
+    pred = audit.simulate(img, P)
+    assert pred[48, 44] >= 200 and pred[48, 45] >= 200   # kept and widened, not erased
+    assert pred[48, 40] == 0                             # the fill stays black
 
 
 def test_light_frame_ignores_dark_profile():
@@ -81,3 +93,19 @@ def test_light_frame_ignores_dark_profile():
     img[10:12, :, :] = 60
     pred = audit.simulate(img, DARK)
     assert pred[0, 0] == 255 and pred[10, 5] == int((60 - 40) * 255 / 195)
+
+
+def test_outline_between_flat_near_white_surfaces():
+    """Settings: a 249 card on a 238 page maps to one white; the boundary gets an outline."""
+    img = np.full((64, 64, 3), 238, np.uint8)
+    img[16:48, 16:48] = 249
+    pred = audit.simulate(img, P)
+    assert pred[30, 16] == 140 and pred[16, 30] == 140    # left and top card edges outlined
+    assert pred[30, 30] == 255 and pred[30, 5] == 255     # fills stay white
+
+
+def test_no_outline_on_antialiased_text_edge():
+    img = np.full((32, 64, 3), 255, np.uint8)
+    img[8:24, 20:26] = np.array([250, 240, 200, 120, 40, 40])[None, :, None]   # a soft glyph edge
+    pred = audit.simulate(img, P)
+    assert pred[15, 21] != 140 and pred[15, 20] != 140

@@ -1,0 +1,195 @@
+<title>Note5 Screen Review</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a review queue. One card per screen: evidence images left, verdict and owner feedback right. */
+:root {
+  --paper: #f3f2ee; --card: #fbfaf7; --ink: #1d1c1a; --muted: #64615a; --rule: #d6d3cb;
+  --ok: #2f6b3a; --warn: #8a5a00; --bad: #a3271b; --accent: #2a4f7a;
+  --sans: "IBM Plex Sans", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #181816; --card: #22221f; --ink: #ecebe6; --muted: #a29f97; --rule: #3a3934;
+  --ok: #7fbf87; --warn: #e0b04f; --bad: #f08a7e; --accent: #8db4e0; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #181816; --card: #22221f; --ink: #ecebe6; --muted: #a29f97; --rule: #3a3934;
+  --ok: #7fbf87; --warn: #e0b04f; --bad: #f08a7e; --accent: #8db4e0; color-scheme: dark }
+body { background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 24px 64px; }
+main { max-width: 1180px; margin: 0 auto; display: grid; gap: 20px; }
+h1 { font-size: 1.6rem; font-weight: 600; margin: 0; text-wrap: balance; }
+h2 { font-size: 1.1rem; font-weight: 600; margin: 0; font-family: var(--mono); }
+p { margin: 0; max-width: 70ch; }
+.muted { color: var(--muted); }
+.summary { display: flex; flex-wrap: wrap; gap: 12px; }
+.stat { background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 14px; min-width: 120px; }
+.stat b { display: block; font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.changes { background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 18px; }
+.changes ul { margin: 6px 0 0; padding-left: 20px; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; }
+button, .tab { font: inherit; cursor: pointer; border-radius: 5px; border: 1px solid var(--rule); background: var(--card); color: var(--ink); padding: 6px 12px; }
+button:focus-visible, .tab:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed="true"], .tab[aria-selected="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.screen { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 16px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; }
+@media (max-width: 820px) { .screen { grid-template-columns: minmax(0, 1fr); } }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.tab { padding: 3px 10px; font-size: 0.85rem; }
+.shot { width: 100%; max-width: 100%; aspect-ratio: 1872 / 1404; object-fit: contain; background: var(--paper); border: 1px solid var(--rule); border-radius: 4px; display: block; }
+.side { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.chip { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 2px 9px; border-radius: 99px; border: 1.5px solid currentColor; }
+.v-navigable { color: var(--ok); } .v-hard { color: var(--warn); } .v-not { color: var(--bad); }
+.why { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+td, th { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--rule); }
+th { color: var(--muted); font-weight: 500; }
+td.n { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+.table-wrap { overflow-x: auto; }
+.fb { border-top: 1px solid var(--rule); padding-top: 12px; display: grid; gap: 8px; }
+.fb-row { display: flex; flex-wrap: wrap; gap: 6px; }
+textarea { font: inherit; width: 100%; min-height: 64px; border: 1px solid var(--rule); border-radius: 5px; background: var(--paper); color: var(--ink); padding: 8px; box-sizing: border-box; }
+.saved { font-size: 0.82rem; color: var(--muted); min-height: 1.2em; }
+.agree { font-size: 0.82rem; font-weight: 600; }
+.empty { padding: 40px; text-align: center; color: var(--muted); }
+</style>
+
+<main>
+  <header style="display:grid;gap:8px">
+    <h1>Note5 Screen Review</h1>
+    <p class="muted" id="sub">Loading the latest sweep…</p>
+  </header>
+  <section class="summary" id="summary" aria-label="Summary"></section>
+  <section class="changes" id="changes" hidden></section>
+  <div class="filters" role="group" aria-label="Filter screens">
+    <button type="button" data-f="all" aria-pressed="true">All</button>
+    <button type="button" data-f="not navigable" aria-pressed="false">Not navigable</button>
+    <button type="button" data-f="hard" aria-pressed="false">Hard</button>
+    <button type="button" data-f="navigable" aria-pressed="false">Navigable</button>
+    <button type="button" data-f="todo" aria-pressed="false">No feedback yet</button>
+  </div>
+  <section id="list" aria-live="polite"><div class="empty">Loading screens…</div></section>
+</main>
+
+<script>
+const VERDICTS = ["navigable", "hard", "not navigable"];
+const cls = v => v === "navigable" ? "v-navigable" : v === "hard" ? "v-hard" : "v-not";
+let data = null, feedback = {}, filter = "all", db = null;
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k) e.append(k);
+  return e;
+};
+
+function summary() {
+  const s = document.getElementById("summary"); s.replaceChildren();
+  const count = v => data.screens.filter(x => x.verdict === v).length;
+  const rated = data.screens.filter(x => feedback[x.name]?.verdict);
+  const agree = rated.filter(x => feedback[x.name].verdict === x.verdict).length;
+  const items = [["Screens", data.screens.length], ["Navigable", count("navigable")], ["Hard", count("hard")],
+    ["Not navigable", count("not navigable")],
+    ["Your verdicts", rated.length], ["Agreement", rated.length ? Math.round(100 * agree / rated.length) + "%" : "—"]];
+  for (const [k, v] of items) s.append(el("div", {class: "stat"}, el("b", {text: String(v)}), el("span", {class: "muted", text: k})));
+}
+
+function card(sc) {
+  const imgs = sc.images, keys = ["camera", "screen", "predicted", "before"].filter(k => imgs[k]);
+  const labels = {camera: "Panel photo", screen: "adb screenshot", predicted: "Predicted panel", before: "Photo before fixes"};
+  const img = el("img", {class: "shot", alt: `${sc.name}: ${labels[keys[0]]}`, loading: "lazy", src: imgs[keys[0]]});
+  const tabs = el("div", {class: "tabs", role: "tablist"});
+  keys.forEach((k, i) => {
+    const t = el("button", {type: "button", class: "tab", role: "tab", "aria-selected": String(i === 0), text: labels[k]});
+    t.addEventListener("click", () => {
+      tabs.querySelectorAll(".tab").forEach(x => x.setAttribute("aria-selected", "false"));
+      t.setAttribute("aria-selected", "true"); img.src = imgs[k]; img.alt = `${sc.name}: ${labels[k]}`;
+    });
+    tabs.append(t);
+  });
+  const head = el("div", {style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center"},
+    el("h2", {text: sc.name}),
+    el("span", {class: `chip ${cls(sc.verdict)}`, text: `My verdict: ${sc.verdict}`}));
+  if (sc.before_verdict && sc.before_verdict !== sc.verdict)
+    head.append(el("span", {class: "muted", style: "font-size:.82rem", text: `before fixes: ${sc.before_verdict}`}));
+  const side = el("div", {class: "side"}, head, el("div", {class: "why", text: sc.why}));
+  if (sc.note) side.append(el("p", {text: sc.note}));
+  if (sc.worst.length) {
+    const tb = el("tbody");
+    for (const w of sc.worst) tb.append(el("tr", {},
+      el("td", {text: w.label}), el("td", {text: w.kind}), el("td", {class: "n", text: String(w.pred)}),
+      el("td", {class: "n", text: w.cam == null ? "—" : String(w.cam)})));
+    side.append(el("div", {class: "table-wrap"}, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {text: "Faintest elements"}), el("th", {text: "kind"}),
+        el("th", {text: "predicted"}), el("th", {text: "camera"}))), tb)));
+  }
+  // owner feedback
+  const fb = feedback[sc.name] || {};
+  const row = el("div", {class: "fb-row", role: "group", "aria-label": `Your verdict for ${sc.name}`});
+  const note = el("textarea", {id: `c-${sc.name}`, placeholder: "What is hard to see or tap here?", "aria-label": `Comment on ${sc.name}`});
+  note.value = fb.comment || "";
+  const saved = el("div", {class: "saved"});
+  let pick = fb.verdict || null;
+  VERDICTS.forEach(v => {
+    const b = el("button", {type: "button", "aria-pressed": String(pick === v), text: v[0].toUpperCase() + v.slice(1)});
+    b.addEventListener("click", () => { pick = v; row.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
+    row.append(b);
+  });
+  const save = el("button", {type: "button", text: "Save feedback"});
+  save.addEventListener("click", async () => {
+    if (!db) { saved.textContent = "Feedback storage is not available in this view."; return; }
+    if (!pick && !note.value.trim()) { saved.textContent = "Pick a verdict or write a comment first."; return; }
+    save.disabled = true; saved.textContent = "Saving…";
+    try {
+      await db.doc(`feedback/${sc.name}`).set({verdict: pick, comment: note.value.trim(), my_verdict: sc.verdict, at: new Date().toISOString()});
+      saved.textContent = "Saved. Claude reads this on the next pass.";
+    } catch (e) { saved.textContent = "Not saved: " + (e?.message || e?.code || "unknown error"); }
+    save.disabled = false;
+  });
+  const fbBox = el("div", {class: "fb"}, el("strong", {text: "Your verdict"}), row, note, el("div", {class: "fb-row"}, save), saved);
+  if (fb.verdict) fbBox.append(el("div", {class: `agree ${fb.verdict === sc.verdict ? "v-navigable" : "v-not"}`,
+    text: fb.verdict === sc.verdict ? "Matches my verdict" : `Differs from my verdict (${sc.verdict})`}));
+  side.append(fbBox);
+  return el("article", {class: "screen", id: sc.name}, el("div", {style: "min-width:0"}, tabs, img), side);
+}
+
+function render() {
+  summary();
+  const list = document.getElementById("list"); list.replaceChildren();
+  const shown = data.screens.filter(s => filter === "all" ? true : filter === "todo" ? !feedback[s.name]?.verdict : s.verdict === filter);
+  if (!shown.length) { list.append(el("div", {class: "empty", text: "No screens match this filter."})); return; }
+  const wrap = el("div", {style: "display:grid;gap:16px"});
+  for (const s of shown) wrap.append(card(s));
+  list.append(wrap);
+}
+
+document.querySelectorAll("[data-f]").forEach(b => b.addEventListener("click", () => {
+  filter = b.dataset.f; document.querySelectorAll("[data-f]").forEach(x => x.setAttribute("aria-pressed", String(x === b))); render();
+}));
+
+fetch("data.json").then(r => r.json()).then(d => {
+  data = d;
+  document.getElementById("sub").textContent =
+    `${d.screens.length} screens, each photographed on the panel 2.5 s after it settled, next to the adb screenshot and the shim's predicted output. Tone settings: text curve ${d.props.black}–${d.props.white}, photo curve ${d.props.pblack}–${d.props.pwhite}, bold ${d.props.bold ? "on" : "off"}.`;
+  if (d.changes.length) {
+    const c = document.getElementById("changes"); c.hidden = false;
+    const ul = el("ul"); d.changes.forEach(x => ul.append(el("li", {text: x})));
+    c.append(el("strong", {text: "Global changes in this round"}), ul);
+  }
+  render();
+}).catch(() => { document.getElementById("list").replaceChildren(el("div", {class: "empty", text: "Could not load data.json for this sweep."})); });
+
+(async () => {
+  const timer = setTimeout(() => {}, 10000);
+  db = await window.claude?.use?.("db") ?? null;
+  clearTimeout(timer);
+  if (!db) return;
+  let first = true;
+  db.collection("feedback").onSnapshot(snap => {
+    feedback = {}; snap.docs.forEach(d => { feedback[d.id] = d.data(); });
+    // Re-render cards only once, so a comment being typed in another card is never wiped.
+    if (data) { if (first) render(); else summary(); }
+    first = false;
+  }, () => {});
+})();
+</script>
