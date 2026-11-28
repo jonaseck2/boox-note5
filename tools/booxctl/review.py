@@ -33,7 +33,8 @@ def _jpg(src: Path, dst: Path, width: int = 936):
 
 
 def build(after_dir: Path, out_dir: Path, before_dir: Path | None = None, notes: dict | None = None,
-          changes: list | None = None) -> dict:
+          changes: list | None = None, prior: dict | None = None) -> dict:
+    """prior: the owner's previous-round feedback per screen ({verdict, comment}), shown on each card."""
     after_dir, out_dir = Path(after_dir), Path(out_dir)
     (out_dir / "img").mkdir(parents=True, exist_ok=True)
     rep = json.loads((after_dir / "report.json").read_text())
@@ -56,6 +57,7 @@ def build(after_dir: Path, out_dir: Path, before_dir: Path | None = None, notes:
                        key=lambda i: (i.get("cam_contrast", 999), i["contrast"]))[:8]
         screens.append({"name": name, "verdict": v, "why": why, "before_verdict": bv, "images": imgs,
                         "note": (notes or {}).get(name, ""),
+                        "prior": {k: (prior or {}).get(name, {}).get(k) for k in ("verdict", "comment")},
                         "worst": [{"label": i["label"][:60], "kind": i["kind"], "pred": i["contrast"],
                                    "cam": i.get("cam_contrast")} for i in worst]})
     data = {"props": rep["props"], "screens": screens, "changes": changes or []}

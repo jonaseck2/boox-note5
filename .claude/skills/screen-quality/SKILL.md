@@ -39,3 +39,4 @@ A screen passes when no element is `vanishes`, photos keep visible detail in sha
 - **Icons:** the owner dislikes black-and-white high-contrast icons (volume panel). App drawer and volume panel icons must render the same way. Open.
 - **Quick Settings:** inactive tiles were 255 on a 255 shade because the SystemUI overlay painted the shade white. The overlay now paints it `#EEEEEE`.
 - **Consistency:** E-ink settings (our app) spaces its options unlike Wi-Fi settings. Open.
+- 2026-11-28, round 2: the camera ratio fell from 59 vanishing elements to 1 while absolute camera contrast stayed the same (median 56 → 54). The ratio is relative to the prediction, so a curve that lowers the predicted contrast also lowers the bar. Never read a ratio improvement across a curve change as a legibility gain. Compare absolute `cam_contrast` between sweeps. A rule on absolute contrast fit only 23 of 30. Element scores do not capture the owner's judgement of surfaces.

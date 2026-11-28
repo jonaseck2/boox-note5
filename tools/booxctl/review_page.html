@@ -73,6 +73,8 @@ textarea { font: inherit; width: 100%; min-height: 64px; border: 1px solid var(-
 <script>
 const VERDICTS = ["navigable", "hard", "not navigable"];
 const cls = v => v === "navigable" ? "v-navigable" : v === "hard" ? "v-hard" : "v-not";
+// One db collection per review round; earlier rounds stay as history (round 1: "feedback").
+const COLL = "feedback_r2";
 let data = null, feedback = {}, filter = "all", db = null;
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -114,6 +116,8 @@ function card(sc) {
     head.append(el("span", {class: "muted", style: "font-size:.82rem", text: `before fixes: ${sc.before_verdict}`}));
   const side = el("div", {class: "side"}, head, el("div", {class: "why", text: sc.why}));
   if (sc.note) side.append(el("p", {text: sc.note}));
+  if (sc.prior && (sc.prior.verdict || sc.prior.comment))
+    side.append(el("p", {class: "muted", text: `Your last round: ${sc.prior.verdict || "no verdict"}${sc.prior.comment ? " — " + sc.prior.comment : ""}`}));
   if (sc.worst.length) {
     const tb = el("tbody");
     for (const w of sc.worst) tb.append(el("tr", {},
@@ -141,7 +145,7 @@ function card(sc) {
     if (!pick && !note.value.trim()) { saved.textContent = "Pick a verdict or write a comment first."; return; }
     save.disabled = true; saved.textContent = "Saving…";
     try {
-      await db.doc(`feedback/${sc.name}`).set({verdict: pick, comment: note.value.trim(), my_verdict: sc.verdict, at: new Date().toISOString()});
+      await db.doc(`${COLL}/${sc.name}`).set({verdict: pick, comment: note.value.trim(), my_verdict: sc.verdict, at: new Date().toISOString()});
       saved.textContent = "Saved. Claude reads this on the next pass.";
     } catch (e) { saved.textContent = "Not saved: " + (e?.message || e?.code || "unknown error"); }
     save.disabled = false;
@@ -185,7 +189,7 @@ fetch("data.json").then(r => r.json()).then(d => {
   clearTimeout(timer);
   if (!db) return;
   let first = true;
-  db.collection("feedback").onSnapshot(snap => {
+  db.collection(COLL).onSnapshot(snap => {
     feedback = {}; snap.docs.forEach(d => { feedback[d.id] = d.data(); });
     // Re-render cards only once, so a comment being typed in another card is never wiped.
     if (data) { if (first) render(); else summary(); }
