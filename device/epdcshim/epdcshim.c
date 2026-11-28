@@ -331,7 +331,12 @@ static void *epdc_thread(void *unused) {
         if (f == g_done && !forced && !prop_int("persist.boox.epdc.always", 0)) {
             // idle: after enough fast (non-cleaning) updates, clean their union once with a quality waveform
             idle_us += (u32)prop_int("persist.boox.epdc.period_us", 100000);
-            int clean_mode = prop_int("persist.boox.epdc.clean_mode", 16 /* 0x10: full update (partial modes skip unchanged pixels, so they cannot clean) */);
+            // 0x13 (waveform 3, full update). Partial modes skip unchanged pixels, so they cannot clean.
+            // 0x10 (waveform 2) intermittently ends on a white panel, on light pages too (2026-11-28,
+            // owner: white, "unresponsive" screen right after "clean ... after 36 updates"; a forced 0x13
+            // clean brought the image back). The EPDC then believes the image is shown, so later partial
+            // updates never redraw the untouched area.
+            int clean_mode = prop_int("persist.boox.epdc.clean_mode", 0x13);
             // 0x10 (waveform 2) leaves a dark page white on this panel (camera, 2026-11-15). 0x13 (waveform 3,
             // full) flashes once and ends on the image; 0x11 leaves ghosts; 0x14 does not clean.
             if (g_dark) clean_mode = prop_int("persist.boox.epdc.dark_clean_mode", 0x13);

@@ -38,7 +38,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
         DEFAULTS.put(LUT_ENABLE, 1);
         DEFAULTS.put(LUT_BLACK, 40);
         DEFAULTS.put(LUT_WHITE, 235);
-        DEFAULTS.put(CLEAN_MODE, 16);   // 0x10: full update, the only mode that cleans ghosting
+        DEFAULTS.put(CLEAN_MODE, 0x13); // full update, waveform 3. 0x10 can end on a white panel (2026-11-28)
         DEFAULTS.put(CLEAN_AFTER, 30);
         DEFAULTS.put(LIST_MODE, 2308);
         DEFAULTS.put(LUT_ADAPTIVE, 1);
