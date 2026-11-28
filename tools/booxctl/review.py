@@ -11,17 +11,16 @@ import cv2
 
 
 def verdict(items: list) -> tuple[str, str]:
-    """(verdict, why) from per-element scores. Thresholds are uncalibrated until owner feedback arrives."""
+    """(verdict, why) from per-element scores, fitted to the owner's 30 ratings of 2026-11-28 (25 of 30 agree;
+    the uncalibrated v1 rule agreed on 16). Camera-faint and predicted-vanishing elements did not predict the
+    owner's verdict, so they no longer count. The owner's two "not navigable" screens (shade, Play Store) were
+    invisible CONTAINERS, which element scores cannot see, so the rule never says "not navigable"."""
     n = max(len(items), 1)
     pv = sum(i["verdict"] == "vanishes" for i in items)
     cv = sum(i.get("cam_verdict") == "vanishes" for i in items)
     cl = sum(i.get("cam_verdict") == "low" for i in items)
-    why = f"{n} elements: predicted vanishing {pv}, camera vanishing {cv}, camera faint {cl}"
-    if pv >= 3 or cv / n > 0.3:
-        return "not navigable", why
-    if cv / n > 0.1 or cl / n > 0.3 or pv:
-        return "hard", why
-    return "navigable", why
+    why = f"{n} elements: camera vanishing {cv} ({cv / n:.0%}), camera faint {cl}, predicted vanishing {pv}"
+    return ("hard" if cv / n >= 0.18 else "navigable"), why
 
 
 def _jpg(src: Path, dst: Path, width: int = 936):

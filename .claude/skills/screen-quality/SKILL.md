@@ -29,3 +29,13 @@ A screen passes when no element is `vanishes`, photos keep visible detail in sha
 
 - 2026-11-28: the shim's light-profile bold kept the darker neighbour and erased light labels on dark tiles (Quick Settings Internet / Light warmth tiles). Fix: per-32-px-tile polarity (tile mean luma < 128 → keep the lighter neighbour). Camera confirmed labels readable.
 - 2026-11-28: the idle clean `0x10` could leave the panel white. Clean mode is `0x13` (eink-interface runbook).
+- 2026-11-28, first owner review (30 screens, artifact `Nz7NvyYx6LiFCjyaHAeq97`, db collection `feedback`): the v1 verdict agreed on 16 of 30. Camera-faint share (home 0.69, owner navigable) and predicted-vanishing icons (app drawer 4, navigable) did not predict the owner. `review.verdict` is now "hard at camera-vanishing share ≥ 0.18", 25 of 30 on the same data. The owner's two "not navigable" screens (shade, Play Store) were invisible containers, which element scores cannot measure. A container check is still missing.
+
+## Owner preferences (review 2026-11-28)
+
+- **Target look:** Settings. Grey page, white cards, thin outlines, greyscale icons. The 238 page tier must render grey, not white (8 screens commented). Curve v2: knee 240→208, white 248, so 238 → 205 and 249/255 → 255.
+- **Outlines** help ("make the elements clearly visible"). Notifications asked for a darker one: `edge_level` 110.
+- **Avoid large black areas:** ghosting on Play Store, Storytel, image search. Dark profile floor 64 (`dark_floor`), dark tones spread (`dark_black` 16, `dark_white` 160). Photos: floor 40 (`pfloor`), midtone lift 30 (`pmid`). Chrome: a beard rendered darker than the owner saw.
+- **Icons:** the owner dislikes black-and-white high-contrast icons (volume panel). App drawer and volume panel icons must render the same way. Open.
+- **Quick Settings:** inactive tiles were 255 on a 255 shade because the SystemUI overlay painted the shade white. The overlay now paints it `#EEEEEE`.
+- **Consistency:** E-ink settings (our app) spaces its options unlike Wi-Fi settings. Open.

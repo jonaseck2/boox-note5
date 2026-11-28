@@ -1,7 +1,9 @@
 import numpy as np
 from booxctl import audit
 
-P = dict(black=40, white=235, pblack=16, pwhite=245, pct=35, adaptive=1, bold=1)
+# Curve v1 values: these tests pin the tile logic (photo test, bold, outlines), not the curve shape.
+P = dict(black=40, white=235, knee_out=0, pblack=16, pwhite=245, pfloor=0, pmid=0, pct=35, adaptive=1, bold=1,
+         edge_level=140)
 
 
 def test_text_tile_curve_maps_near_white_to_white_and_dark_to_black():
@@ -45,7 +47,7 @@ def test_short_text_in_wide_box_is_found():
     assert s["verdict"] == "ok" and s["contrast"] > 200
 
 
-DARK = dict(P, auto_dark=1, dark_black=20, dark_white=180, dark_frac=60, dark_photo_lo=72)
+DARK = dict(P, auto_dark=1, dark_black=20, dark_white=180, dark_floor=0, dark_frac=60, dark_photo_lo=72)
 
 
 def _dark_page():
@@ -109,3 +111,46 @@ def test_no_outline_on_antialiased_text_edge():
     img[8:24, 20:26] = np.array([250, 240, 200, 120, 40, 40])[None, :, None]   # a soft glyph edge
     pred = audit.simulate(img, P)
     assert pred[15, 21] != 140 and pred[15, 20] != 140
+
+
+# --- Curve v2 from owner review 2026-11-28 (defaults, no explicit props) ---
+
+def test_page_background_tier_is_light_grey_and_cards_stay_white():
+    """Settings x8: 'would prefer the grey behind ... visible rather than white'."""
+    img = np.full((96, 96, 3), 238, np.uint8)
+    img[32:64, 32:64] = 249
+    pred = audit.simulate(img, {})
+    assert 190 <= pred[10, 10] <= 220 and pred[48, 48] == 255
+
+
+def test_secondary_grey_text_darker_than_old_linear_curve():
+    assert audit.curve(150, 40, 248, 240, 208) < (150 - 40) * 255 // 195
+
+
+def test_default_outline_is_darker():
+    """Notifications: 'should have a slightly darker grey to outline the button base'."""
+    img = np.full((64, 64, 3), 238, np.uint8)
+    img[16:48, 16:48] = 249
+    assert audit.simulate(img, {})[30, 16] <= 115
+
+
+def test_dark_page_lifts_black_and_separates_panels():
+    """Play Store: 'panels should be brighter against a dark background ... ghosting is brutal'."""
+    img = np.full((128, 128, 3), 19, np.uint8)
+    img[32:96, 32:96] = 31
+    pred = audit.simulate(img, {})
+    assert pred[10, 10] >= 60 and int(pred[64, 64]) - int(pred[10, 10]) >= 12
+
+
+def test_photo_curve_has_floor_and_brighter_midtones():
+    """Storytel / image search: 'avoid black'; Chrome: 'the beard is brighter than the prediction'."""
+    lut = audit.lut(16, 245, floor=40, mid=30)
+    assert lut[0] == 40 and lut[255] == 255 and lut[130] > 40 + (130 - 16) * 215 // 229
+
+
+def test_dark_page_photo_uses_dark_floor_so_tiles_do_not_seam():
+    img = np.full((128, 128, 3), 19, np.uint8)
+    img[32:64, 32:64] = np.tile(np.linspace(80, 200, 32, dtype=np.uint8), (32, 1))[:, :, None]
+    img[40, 40] = 19                                       # a black pixel inside the photo tile
+    pred = audit.simulate(img, {})
+    assert pred[40, 40] == pred[10, 10]

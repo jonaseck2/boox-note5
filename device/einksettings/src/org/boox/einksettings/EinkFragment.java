@@ -37,7 +37,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
     static {
         DEFAULTS.put(LUT_ENABLE, 1);
         DEFAULTS.put(LUT_BLACK, 40);
-        DEFAULTS.put(LUT_WHITE, 235);
+        DEFAULTS.put(LUT_WHITE, 248);
         DEFAULTS.put(CLEAN_MODE, 0x13); // full update, waveform 3. 0x10 can end on a white panel (2026-11-28)
         DEFAULTS.put(CLEAN_AFTER, 30);
         DEFAULTS.put(LIST_MODE, 2308);
@@ -56,7 +56,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
             "Waveform 3: whitest whites, most flash"};
 
     private static final String[] BLACK_VALUES = {"0", "16", "24", "32", "40", "48", "56", "64", "80", "96"};
-    private static final String[] WHITE_VALUES = {"160", "176", "192", "208", "224", "235", "245", "255"};
+    private static final String[] WHITE_VALUES = {"160", "176", "192", "208", "224", "235", "248", "255"};
     private static final String CLEAN_OFF = "off";
     private static final String[] CLEAN_VALUES = {CLEAN_OFF, "10", "20", "30", "50", "100"};
 
@@ -136,7 +136,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
 
         reset = new Preference(a);
         reset.setTitle("Reset to defaults");
-        reset.setSummary("Black 40, white 235, photo-aware, bold, waveform 4, clean after 30");
+        reset.setSummary("Black 40, white 248, photo-aware, bold, waveform 4, clean after 30");
         reset.setOnPreferenceClickListener(p -> {
             write(DEFAULTS, "Defaults restored");
             return true;

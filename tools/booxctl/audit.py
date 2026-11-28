@@ -12,11 +12,41 @@ import numpy as np
 B = 32  # shim band/tile size
 
 
-def _lut(black: int, white: int) -> np.ndarray:
-    i = np.arange(256)
+# Shim lut.* props and their defaults (mirrors epdcshim.c build_lut). Curve v2 (owner review 2026-11-28):
+# the 238 page tier renders light grey and 249/255 cards white (knee), dark pages lift black to a floor
+# and spread their tones (ghosting, panels on dark surfaces), photos get a floor and brighter midtones.
+DEFAULTS = {"black": 40, "white": 248, "knee_in": 240, "knee_out": 208, "pblack": 16, "pwhite": 245,
+            "pfloor": 40, "pmid": 30, "pct": 35, "adaptive": 1, "bold": 1, "auto_dark": 1, "dark_black": 16,
+            "dark_white": 160, "dark_floor": 64, "dark_frac": 60, "dark_photo_lo": 72, "edges": 1,
+            "edge_level": 110}
+
+
+def curve(i: int, black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0) -> int:
+    """One LUT entry, in the shim's integer arithmetic (fill_lut). Knee: (black,floor)-(knee_in,knee_out)-
+    (white,255). mid: t + mid% * t(1-t), a midtone lift for photos."""
     if white <= black:
         white = black + 1
-    return np.clip((i - black) * 255 // (white - black), 0, 255).astype(np.uint8)
+    if i <= black:
+        return floor
+    if i >= white:
+        return 255
+    if black < knee_in < white and knee_out > floor:
+        if i <= knee_in:
+            return floor + (i - black) * (knee_out - floor) // (knee_in - black)
+        return knee_out + (i - knee_in) * (255 - knee_out) // (white - knee_in)
+    if not mid:
+        return floor + (i - black) * (255 - floor) // (white - black)
+    t = (i - black) * 1000 // (white - black)
+    t = t + mid * t * (1000 - t) // 100000
+    return floor + t * (255 - floor) // 1000
+
+
+def lut(black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0) -> np.ndarray:
+    return np.array([curve(i, black, white, knee_in, knee_out, floor, mid) for i in range(256)], np.uint8)
+
+
+def _lut(black: int, white: int) -> np.ndarray:
+    return lut(black, white)
 
 
 def dark_frame(luma: np.ndarray, p: dict, was_dark: bool = False) -> bool:
@@ -51,6 +81,7 @@ def simulate(img_bgr: np.ndarray, p: dict) -> np.ndarray:
     r, g, b = (img_bgr[..., 2].astype(np.int32), img_bgr[..., 1].astype(np.int32), img_bgr[..., 0].astype(np.int32))
     luma = ((54 * r + 183 * g + 19 * b) >> 8).astype(np.uint8)
     h, w = luma.shape
+    p = {**DEFAULTS, **p}
     dark = dark_frame(luma, p)
     lo = p.get("dark_photo_lo", 72) if dark else 48
     photo = np.zeros((h, w), bool)
@@ -66,17 +97,18 @@ def simulate(img_bgr: np.ndarray, p: dict) -> np.ndarray:
             if int(t.astype(np.int64).sum()) < 128 * t.size:
                 darkbg[y0:y0 + B, x0:x0 + B] = True
     if dark:
-        text = _lut(p.get("dark_black", 20), p.get("dark_white", 180))[luma]
+        text = lut(p["dark_black"], p["dark_white"], floor=p["dark_floor"])[luma]
     else:
-        text = _lut(p.get("black", 40), p.get("white", 235))[luma]
-    out = np.where(photo, _lut(p.get("pblack", 16), p.get("pwhite", 245))[luma], text)
+        text = lut(p["black"], p["white"], p["knee_in"], p["knee_out"])[luma]
+    pfl = p["dark_floor"] if dark else p["pfloor"]       # one floor per page, or photo tiles seam
+    out = np.where(photo, lut(p["pblack"], p["pwhite"], floor=pfl, mid=p["pmid"])[luma], text)
     if p.get("bold", 1):
         prev = text.copy()                              # no left neighbour (row start, after a photo pixel): itself
         prev[:, 1:] = np.where(photo[:, :-1], text[:, 1:], text[:, :-1])
         lighter = np.ones_like(darkbg) if dark else darkbg
         out = np.where(photo, out, np.where(lighter, np.maximum(text, prev), np.minimum(text, prev)))
     if p.get("edges", 1) and not dark:
-        out = np.where(edges(luma) & ~photo, np.minimum(out, p.get("edge_level", 140)), out)
+        out = np.where(edges(luma) & ~photo, np.minimum(out, p["edge_level"]), out)
     return out.astype(np.uint8)
 
 
@@ -230,12 +262,10 @@ SCREENS = [
 
 
 def props(dev) -> dict:
-    keys = {"black": 40, "white": 235, "pblack": 16, "pwhite": 245, "photo_pct": 35, "adaptive": 1, "bold": 1,
-            "auto_dark": 1, "dark_black": 20, "dark_white": 180, "dark_frac": 60, "dark_photo_lo": 72}
     out = {}
-    for k, d in keys.items():
-        v = dev.getprop(f"persist.boox.lut.{k}")
-        out["pct" if k == "photo_pct" else k] = int(v) if v.isdigit() else d
+    for k, d in DEFAULTS.items():
+        v = dev.getprop(f"persist.boox.lut.{'photo_pct' if k == 'pct' else k}")
+        out[k] = int(v) if v.isdigit() else d
     return out
 
 

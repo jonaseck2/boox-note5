@@ -132,10 +132,23 @@ static unsigned char g_lut[256], g_lutp[256];            // text/UI curve, photo
 static int g_lut_key = -1;
 static volatile int g_pl = 1 << 30, g_pt = 1 << 30, g_pr = -1, g_pb = -1;   // pending rect for the thread
 
-static void fill_lut(unsigned char *lut, int bl, int wh) {
+/* Curve (mirrored by tools/booxctl/audit.py curve): knee (bl,fl)-(ki,ko)-(wh,255), or linear with a
+ * midtone lift t + mid% * t(1-t). v2 (owner review 2026-11-28): the 238 page tier renders light grey and
+ * 249/255 cards white, dark pages lift black to a floor (ghosting), photos get a floor and brighter mids. */
+static void fill_lut(unsigned char *lut, int bl, int wh, int ki, int ko, int fl, int mid) {
     if (wh <= bl) wh = bl + 1;
     for (int i = 0; i < 256; i++) {
-        int v = (i - bl) * 255 / (wh - bl);
+        int v;
+        if (i <= bl) v = fl;
+        else if (i >= wh) v = 255;
+        else if (ki > bl && ki < wh && ko > fl)
+            v = i <= ki ? fl + (i - bl) * (ko - fl) / (ki - bl) : ko + (i - ki) * (255 - ko) / (wh - ki);
+        else if (!mid) v = fl + (i - bl) * (255 - fl) / (wh - bl);
+        else {
+            int t = (i - bl) * 1000 / (wh - bl);
+            t = t + mid * t * (1000 - t) / 100000;
+            v = fl + t * (255 - fl) / 1000;
+        }
         lut[i] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v);
     }
 }
@@ -144,16 +157,21 @@ static int g_dark;                                       // 1 = dark-page profil
 static volatile int g_flip;                              // profile changed: clean once at the next idle
 
 static int build_lut(void) {                              // returns 1 when the curves changed
-    int bl = prop_int("persist.boox.lut.black", 40), wh = prop_int("persist.boox.lut.white", 235);
-    if (g_dark) { bl = prop_int("persist.boox.lut.dark_black", 20); wh = prop_int("persist.boox.lut.dark_white", 180); }
+    int bl = prop_int("persist.boox.lut.black", 40), wh = prop_int("persist.boox.lut.white", 248);
+    int ki = prop_int("persist.boox.lut.knee_in", 240), ko = prop_int("persist.boox.lut.knee_out", 208), fl = 0;
+    if (g_dark) {
+        bl = prop_int("persist.boox.lut.dark_black", 16); wh = prop_int("persist.boox.lut.dark_white", 160);
+        ki = ko = 0; fl = prop_int("persist.boox.lut.dark_floor", 64);
+    }
     int pb = prop_int("persist.boox.lut.pblack", 16), pw = prop_int("persist.boox.lut.pwhite", 245);
-    int key = ((bl * 256 + wh) * 256 + pb) * 256 + pw;
+    int pfl = g_dark ? fl : prop_int("persist.boox.lut.pfloor", 40), pmid = prop_int("persist.boox.lut.pmid", 30);
     int adaptive = prop_int("persist.boox.lut.adaptive", 1), pct = prop_int("persist.boox.lut.photo_pct", 35);
+    unsigned key = (((((((unsigned)bl * 256 + wh) * 7 + ki) * 7 + ko) * 7 + fl) * 31 + pb) * 31 + pw) * 31 + pfl * 7 + pmid;
     key = key * 31 + adaptive * 1000 + pct + prop_int("persist.boox.lut.bold", 1) * 7 + g_dark * 100000;
-    if (key == g_lut_key) return 0;
-    g_lut_key = key;
-    fill_lut(g_lut, bl, wh);
-    fill_lut(g_lutp, pb, pw);
+    if ((int)key == g_lut_key) return 0;
+    g_lut_key = (int)key;
+    fill_lut(g_lut, bl, wh, ki, ko, fl, 0);
+    fill_lut(g_lutp, pb, pw, 0, 0, pfl, pmid);
     return 1;
 }
 
@@ -216,7 +234,7 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
     // (238 page, 249 card, 255 white) that the text curve maps to one white, so buttons vanish. Where two
     // FLAT near-white surfaces meet, draw edge_level. Antialiased text is not flat, so it is untouched.
     int edges = prop_int("persist.boox.lut.edges", 1) && !g_dark;
-    u32 elev = (u32)prop_int("persist.boox.lut.edge_level", 140);
+    u32 elev = (u32)prop_int("persist.boox.lut.edge_level", 110);
     u32 plo = g_dark ? (u32)prop_int("persist.boox.lut.dark_photo_lo", 72) : 48;
     u32 ntiles = (w + B - 1) / B, e_h = e->h;
     for (u32 yb = 0; yb < e->h; yb += B) {
