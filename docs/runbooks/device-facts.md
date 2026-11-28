@@ -103,6 +103,8 @@ Consequence: replacing `system` with a GSI removes refresh-mode control, ditheri
 - Not the cause: the missing `/vendor/bin/init.qcom.sensors.sh` (stock rc is the same), and the `vendor_sensors` → `vendor_diag_device` denials (diag logging only).
 
 
+- No camera. The GSI ships Lineage Aperture, which crashes on start ("Camera configuration is null", 2026-11-25), and the power double-press opened it. `device/eink-settings.sh` disables both (`pm disable-user org.lineageos.aperture`, `camera_double_tap_power_gesture_disabled` 1).
+
 ## Cover, fingerprint, telephony (2026-11-19)
 
 - **Cover (hall sensor).** `onyx-hall` (`/dev/input/event6`, GPIO 67 IRQ `onyx_hall`, wakeup enabled) has no `.kl` file, so Android maps it with `Generic.kl`: 56 `ALT_LEFT`, 116 `POWER`, 143 `WAKEUP`. The kernel `halldet_work_func` (disassembled from the stock kernel in `boot_b.magisk.img`, offset `0xc68768`) sends ALT down, key down, key up, ALT up. The key is `KEY_POWER` on close (state 0) and `KEY_WAKEUP` on open (state 1). DT `send alt key: 1` adds the ALT wrapper. On close the driver sends nothing while `ONYX_PM_STATE` is 3 (`mem`, deep suspend), so a suspended tablet stays asleep. The stock framework only writes `/sys/onyx_misc/hall_ctl`, so the GSI needs no framework code. `mLidState=LID_ABSENT` is expected: the driver reports no `SW_LID`. Gap: closing the cover while the screen is off but the kernel is not suspended sends `POWER` and wakes the screen. With USB connected and `stay_on_while_plugged_in=7` the kernel never suspends (`suspend_stats/success` = 0).

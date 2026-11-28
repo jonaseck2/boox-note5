@@ -13,6 +13,8 @@ settings put secure font_weight_adjustment 300              # Bold text: thin Ma
 settings put secure high_text_contrast_enabled 0            # its white text halos show as grey patches
 settings put global stay_on_while_plugged_in 7
 settings put secure contrast_level 1.0                      # Color contrast: High (system palette)
+settings put secure camera_double_tap_power_gesture_disabled 1   # no camera: the gesture opened Aperture, which crashed
+pm disable-user --user 0 org.lineageos.aperture >/dev/null 2>&1  # Camera app (Note5 has no camera; "Camera configuration is null")
 
 content insert --uri content://lineagesettings/system --bind name:s:double_tap_sleep_gesture --bind value:s:0
                                                             # slow e-ink taps on the status bar slept the display
