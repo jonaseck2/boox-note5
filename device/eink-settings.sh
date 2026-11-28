@@ -31,3 +31,12 @@ if [ "${WALLPAPER:-0}" = 1 ]; then
   adb -s "$S" shell '/debug_ramdisk/su -c "for f in wallpaper wallpaper_orig wallpaper_lock wallpaper_lock_orig; do cp /data/local/tmp/white.png /data/system/users/0/\$f; chown system:system /data/system/users/0/\$f; chmod 600 /data/system/users/0/\$f; done; restorecon /data/system/users/0/wallpaper*; rm -f /data/system/users/0/wallpaper_info.xml"'
   echo "white wallpaper installed: reboot to apply"
 fi
+
+# Light warmth tile: in Quick Settings and large, so its name and level ("Warm 8/24") show. SystemUI keeps
+# large tiles in its own shared prefs only; edit them once and restart SystemUI (idempotent).
+adb -s "$S" shell '/debug_ramdisk/su -c "
+T=\"custom(org.boox.einksettings/.WarmthTile)\"
+case \$(settings get secure sysui_qs_tiles) in *WarmthTile*) ;; *) settings put secure sysui_qs_tiles \"internet,bt,\$T,\$(settings get secure sysui_qs_tiles | sed s/internet,bt,//)\" ;; esac
+F=/data/user_de/0/com.android.systemui/shared_prefs/quick_settings_prefs.xml
+[ -f \$F ] && ! grep -q WarmthTile \$F && sed -i \"s#<string>internet</string>#&\\n        <string>\$T</string>#\" \$F && killall com.android.systemui
+"' || true

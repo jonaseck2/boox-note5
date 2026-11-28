@@ -15,7 +15,7 @@ The screen sets the properties that `device/epdcshim` reads live. Pipeline detai
 | Reset to defaults | all of the above | shim defaults |
 | Light warmth (slider) | `persist.boox.light.warmth` | 0 (cold) – 24 (warmest), default 0. Not touched by Reset. `service.sh` applies it to `onyx_bl_ct` every 2 s. Night Light can only raise it. |
 
-**Quick Settings tile "Light warmth"** (`WarmthTile`): each tap steps the warmth 0 → 8 → 16 → 24 → 0. Add it from the
+**Quick Settings tile "Light warmth"** (`WarmthTile`): each tap steps the warmth 0 → 8 → 16 → 24 → 0, the subtitle shows the level, and a long-press opens this app (QS_TILE_PREFERENCES). `device/eink-settings.sh` adds it as a large tile. Add it from the
 Quick Settings editor (pencil icon). SystemUI destroys a custom tile whose service has no manifest icon, so the app ships one
 resource, `res/drawable/ic_warmth.xml`.
 
