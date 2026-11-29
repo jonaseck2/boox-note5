@@ -41,3 +41,10 @@ def test_flat_field_removes_glare_gradient():
     f0, f255 = cam(bench.render("flat", 0)), cam(bench.render("flat", 255))
     r = bench.sample(cam(bench.render("wedge")), "wedge", f0, f255)
     assert abs(r["levels"]["119"] - 119 / 255) < 0.02 and abs(r["levels"]["136"] - 136 / 255) < 0.02
+
+
+def test_ghost_metric_reads_the_old_checker_under_a_flat_frame():
+    flat, blocks = bench.render("flat", 200).astype(float), bench.render("blocks").astype(float)
+    cam = (flat * 0.9 + blocks * 0.1).astype(np.uint8)    # 10 % of the old image remains
+    assert bench.ghost_metric(cam) < -0.05
+    assert abs(bench.ghost_metric(bench.render("flat", 200))) < 0.01

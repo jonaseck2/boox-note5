@@ -39,7 +39,7 @@ def main(argv=None):
     pf.add_argument("--action", default="", help="adb shell command run 3.5 s into the recording (ffmpeg needs ~2 s to start)")
     pf.add_argument("--seconds", type=float, default=7.0)
     pbn = sub.add_parser("bench", help="panel bench: wedge | blend | transitions, measured through the camera")
-    pbn.add_argument("what", choices=["wedge", "blend", "transitions"])
+    pbn.add_argument("what", choices=["wedge", "blend", "transitions", "light", "ghost", "drops"])
     pbn.add_argument("dir", type=Path)
     pbn.add_argument("--mode", type=lambda v: int(v, 0), help="list_mode (waveform) for transitions, e.g. 0x904")
     pt = sub.add_parser("tap", help="tap the on-screen element with this text or content-desc")

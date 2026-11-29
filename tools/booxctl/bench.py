@@ -44,6 +44,8 @@ def render(p: str, v: int = 128) -> np.ndarray:
     cx = x - REF
     if p == "flat":
         g = np.full((H, W), v)
+    elif p == "blocks":                                     # ghost source: 96 px checker
+        g = np.where(((np.clip(cx, 0, None) // 96 + y // 96) & 1) == 0, 0, 255)
     elif p == "wedge":
         g = np.minimum(255, np.clip(cx, 0, CW - 1) * 16 // CW * 17)   # 16 full-height columns (same glare)
     else:
@@ -94,6 +96,21 @@ def sample(img: np.ndarray, p: str, f0: np.ndarray | None = None, f255: np.ndarr
         n = (n - n0) / np.maximum(n1 - n0, 0.02)
     lv = {k: round(float(np.median(n[y0:y1, x0:x1])), 4) for k, (x0, y0, x1, y1) in patches(p)}
     return {"black": black, "white": white, "flat_field": f0 is not None, "levels": lv}
+
+
+def ghost_metric(img: np.ndarray, f0=None, f255=None, margin: int = 24) -> float:
+    """Spatial ghost on a flat frame: median over formerly black blocks minus median over formerly white
+    blocks of the blocks pattern, block borders excluded (warp error). Negative = the old image shows."""
+    n = _norm(img)
+    if f0 is not None and f255 is not None:
+        n0, n1 = _norm(f0), _norm(f255)
+        n = (n - n0) / np.maximum(n1 - n0, 0.02)
+    y, x = np.mgrid[0:H, 0:W]
+    cx = x - REF
+    inner = (cx >= 0) & (x < W - REF) & (cx % 96 >= margin) & (cx % 96 < 96 - margin) & \
+            (y % 96 >= margin) & (y % 96 < 96 - margin)
+    old_black = (((np.clip(cx, 0, None) // 96 + y // 96) & 1) == 0)
+    return round(float(np.median(n[inner & old_black]) - np.median(n[inner & ~old_black])), 4)
 
 
 def transition_metrics(s: np.ndarray, fps: float, tol: float = 0.02) -> dict:
@@ -238,12 +255,112 @@ def transitions(dev, out: Path, corners, levels=LEVELS, mode: int | None = None,
     return rows
 
 
+def ghost(dev, out: Path, corners, targets=(255, 192, 128), log=print) -> list:
+    """Show the blocks checker, switch to flat v, read the ghost; then let the shim's idle clean (0x13) run
+    and read it again. Curve on, as the owner sees the panel."""
+    f0, f255 = flats(dev, out, corners)
+    rows = []
+    for v in targets:
+        with _Props(dev, **{"persist.boox.epdc.clean_mode": 0}):
+            _prime(dev, "blocks")
+            time.sleep(3)
+            _show(dev, "flat", v)
+            time.sleep(3)
+            g1 = ghost_metric(_still(out / f"ghost-{v}-1.jpg", corners, "flat", v), f0, f255)
+        # clean_mode back to its value: allow one clean now (1 gesture, no minimum interval)
+        with _Props(dev, **{"persist.boox.epdc.clean_after": 1, "persist.boox.epdc.clean_min_s": 0}):
+            _show(dev, "flat", 255 - v if v != 128 else 127)   # one more update so the clean has a rect
+            time.sleep(0.5)
+            _show(dev, "flat", v)
+            time.sleep(5)                                       # 1.5 s idle, then the clean
+            g2 = ghost_metric(_still(out / f"ghost-{v}-clean.jpg", corners, "flat", v), f0, f255)
+        rows.append({"target": v, "ghost": g1, "after_clean": g2})
+        log(f"blocks -> {v:3d}: ghost {g1:+.3f}, after clean {g2:+.3f}")
+    return rows
+
+
+def drops(dev, out: Path, corners, n: int = 20, props: dict | None = None, log=print) -> dict:
+    """Alternate flat 0/255 n times; a change is dropped when the camera still shows the old level although
+    Android drew the new one. Tone pass and cleans off, so only the update path is tested."""
+    def content(img):
+        x = _norm(img)
+        return float(np.median(x[int(H * 0.3):int(H * 0.7), int(REF + CW * 0.3):int(W - REF - CW * 0.3)]))
+    kv = {"persist.boox.lut.enable": 0, "persist.boox.epdc.clean_mode": 0, **(props or {})}
+    dropped, stale = [], []
+    with _Props(dev, **kv):
+        _show(dev, "flat", 255)
+        time.sleep(3)
+        lo = hi = None
+        for i in range(n):
+            v = 0 if i % 2 == 0 else 255
+            _show(dev, "flat", v)
+            time.sleep(3)
+            c = content(_still(out / f"drop-{i}.jpg", corners, "flat", v))
+            if v == 0:
+                lo = c if lo is None else min(lo, c)
+            else:
+                hi = c if hi is None else max(hi, c)
+            mid = ((lo if lo is not None else 0.45) + (hi if hi is not None else 1.05)) / 2
+            ok = (c < mid) == (v == 0)
+            note = ""
+            if not ok:
+                # Second capture: avfoundation can hand back the previous capture's frame (2026-11-29).
+                c2 = content(_still(out / f"drop-{i}-again.jpg", corners, "flat", v))
+                if (c2 < mid) == (v == 0):
+                    note = f"  camera was stale (again: {c2:.2f})"
+                    stale.append(i)
+                else:
+                    dropped.append(i)
+                    note = f"  DROPPED (again: {c2:.2f})"
+            log(f"{i:2d} -> {v:3d}  camera {c:.2f}{note}")
+    res = {"n": n, "dropped": dropped, "stale_camera": stale, "rate": round(len(dropped) / n, 3)}
+    log(f"dropped {len(dropped)} of {n}, stale camera frames {len(stale)}")
+    return res
+
+
+class _Light:
+    """Front light through Android brightness (service.sh mirrors it to onyx_bl_br 0..28); restored after."""
+
+    def __init__(self, dev, level: int):
+        self.dev, self.level = dev, level
+
+    def __enter__(self):
+        g = lambda k: self.dev.shell(f"settings get system {k}").strip()
+        self.old = (g("screen_brightness_mode"), g("screen_brightness"))
+        self.dev.shell(f"settings put system screen_brightness_mode 0; settings put system screen_brightness {self.level}")
+        time.sleep(1.5)
+        return self
+
+    def __exit__(self, *a):
+        mode, br = self.old
+        self.dev.shell(f"settings put system screen_brightness {br}; settings put system screen_brightness_mode {mode}")
+
+
+def light(dev, out: Path, corners, levels=(0, 100, 255), log=print) -> dict:
+    """Wedge (bare and through the curve) at several front-light levels, each with its own flat field.
+    ratio = white strip / black strip in camera units: the panel's contrast under that light."""
+    res = {}
+    for lv in levels:
+        with _Light(dev, lv):
+            fl = out / f"light-{lv}"
+            fl.mkdir(exist_ok=True)
+            fr = dev.shell("cat /sys/class/backlight/onyx_bl_br/brightness").strip()
+            w = wedge(dev, fl, corners, log=lambda *m: log(f"light {lv} (onyx {fr}):", *m))
+            b, wh = w["raw"]["black"], w["raw"]["white"]
+            res[str(lv)] = {"onyx": fr, "ratio": round(wh / max(b, 1.0), 2), **w}
+            log(f"light {lv} (onyx {fr}): strip ratio {res[str(lv)]['ratio']}")
+    return res
+
+
 def run(dev, out_dir: Path, what: str, corners, mode: int | None = None, log=print) -> dict:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     dev.shell("input keyevent WAKEUP")
     res = {"wedge": lambda: wedge(dev, out, corners, log), "blend": lambda: blend(dev, out, corners, log),
-           "transitions": lambda: transitions(dev, out, corners, mode=mode, log=log)}[what]()
+           "transitions": lambda: transitions(dev, out, corners, mode=mode, log=log),
+           "light": lambda: light(dev, out, corners, log=log),
+           "ghost": lambda: ghost(dev, out, corners, log=log),
+           "drops": lambda: drops(dev, out, corners, log=log)}[what]()
     (out / f"{what}.json").write_text(json.dumps(res, indent=1))
     dev.shell("input keyevent BACK")
     return res

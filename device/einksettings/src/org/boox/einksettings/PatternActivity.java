@@ -12,7 +12,7 @@ import android.view.WindowManager;
 
 /**
  * Panel bench test patterns (tools/booxctl/bench.py, same geometry). Full screen at native resolution:
- *   am start -n org.boox.einksettings/.PatternActivity --es p wedge|blend|flat [--ei v 0..255]
+ *   am start -n org.boox.einksettings/.PatternActivity --es p wedge|blend|blocks|flat [--ei v 0..255]
  * singleTop: a second am start repaints in onNewIntent without an activity transition.
  * Every pattern has a black strip (x < REF) and a white strip (x >= W - REF): the camera's auto-exposure
  * is normalised out per frame against them.
@@ -60,7 +60,7 @@ public class PatternActivity extends Activity {
         // Integer arithmetic only: a per-pixel string compare took seconds per pattern, longer than the
         // bench waited (2026-11-29).
         int[] px = new int[W * H];
-        int cw = W - 2 * REF, mode = p.equals("flat") ? 0 : p.equals("wedge") ? 1 : 2;
+        int cw = W - 2 * REF, mode = p.equals("flat") ? 0 : p.equals("wedge") ? 1 : p.equals("blocks") ? 3 : 2;
         int[] code = new int[BLEND.length];
         for (int k = 0; k < BLEND.length; k++) code[k] = blendCode(BLEND[k]);
         for (int y = 0; y < H; y++) {
@@ -70,6 +70,7 @@ public class PatternActivity extends Activity {
                 if (x < REF) g = 0;
                 else if (x >= W - REF) g = 255;
                 else if (mode == 0) g = v;
+                else if (mode == 3) g = ((((x - REF) / 96) + (y / 96)) & 1) == 0 ? 0 : 255;   // ghost source
                 else if (mode == 1) g = Math.min(255, (x - REF) * 16 / cw * 17);   // 16 full-height columns: every level sees the same glare
                 else g = blend(code[(x - REF) * 6 / cw + row * 6], x, y);
                 px[o + x] = 0xFF000000 | g << 16 | g << 8 | g;

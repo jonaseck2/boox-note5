@@ -355,7 +355,9 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
 }
 
 static int u_l = 1 << 30, u_t = 1 << 30, u_r = -1, u_b = -1, u_n;   // union of fast updates since last clean
-static u32 idle_us, g_gap_us;   // g_gap_us: idle time before the current update
+static volatile unsigned long long g_commit_us;   // monotonic us of the last real commit (see drmModeAtomicCommit)
+static u32 idle_us, g_gap_us;
+static int rescanned = 1;        // 0 after an update: one rescan of the last buffer is due   // g_gap_us: idle time before the current update
 static long g_clean_s = -1000;   // monotonic second of the last clean
 static long mono_s(void) { struct timespec t; clock_gettime(1, &t); return (long)t.tv_sec; }
 
@@ -381,6 +383,30 @@ static void *epdc_thread(void *unused) {
         if (f == g_done && !forced && !prop_int("persist.boox.epdc.always", 0)) {
             // idle: after enough fast (non-cleaning) updates, clean their union once with a quality waveform
             idle_us += (u32)prop_int("persist.boox.epdc.period_us", 100000);
+            // Rescan: once the screen is idle for rescan_ms, diff the last committed buffer again. A commit can
+            // carry a buffer whose lower rows are not drawn yet; the diff then updates only the drawn rows and
+            // nothing re-reads the buffer, so the rest of the panel keeps the old image (bench 2026-11-29:
+            // 1-3 of 20 full-screen changes; owner: white screen until the power key). Fence waits did not
+            // time out, so the cause is not the fence.
+            if (!rescanned && g_safe && g_last_fb && prop_int("persist.boox.epdc.rescan", 1) &&
+                idle_us >= (u32)prop_int("persist.boox.epdc.rescan_ms", 300) * 1000u) {
+                rescanned = 1;
+                int x, y, r, b, d = -1;
+                lock();
+                struct fbent *e = fb_lookup(g_last_fb);
+                if (e) d = process_frame(e, prop_int("persist.boox.lut.enable", 1), &x, &y, &r, &b);
+                if (d == 1) {
+                    if (x < g_pl) g_pl = x;
+                    if (y < g_pt) g_pt = y;
+                    if (r > g_pr) g_pr = r;
+                    if (b > g_pb) g_pb = b;
+                }
+                unlock();
+                if (d == 1) {
+                    __android_log_print(4, TAG, "rescan found [%d %d %d %d]", x, y, r, b);
+                    g_frames++;                           // the next loop sends the pending rect
+                }
+            }
             // 0x13 (waveform 3, full update). Partial modes skip unchanged pixels, so they cannot clean.
             // 0x10 (waveform 2) intermittently ends on a white panel, on light pages too (2026-11-28,
             // owner: white, "unresponsive" screen right after "clean ... after 36 updates"; a forced 0x13
@@ -402,17 +428,26 @@ static void *epdc_thread(void *unused) {
                 idle_us >= (u32)prop_int("persist.boox.epdc.clean_idle_ms", 1500) * 1000u && g_safe) {
                 g_clean_s = mono_s();
                 send(u_l, u_t, u_r, u_b, clean_mode);
-                __android_log_print(4, TAG, "clean [%d %d %d %d] after %d gestures", u_l, u_t, u_r, u_b, u_n);
+                __android_log_print(4, TAG, "clean [%d %d %d %d] mode=0x%x after %d gestures", u_l, u_t, u_r, u_b, clean_mode, u_n);
                 u_l = u_t = 1 << 30; u_r = u_b = -1; u_n = 0; g_flip = 0;
             }
             continue;
         }
         g_gap_us = idle_us;
         idle_us = 0;
+        rescanned = 0;
         if (!g_safe) {                                    // see KERNEL PANIC GUARD in drmModeAtomicCommit
             static u32 un;
             if (++un <= 3 || un % 100 == 0) __android_log_print(5, TAG, "skip update: frame not one full-size fb (#%u)", un);
             continue;
+        }
+        {   // let the non-blocking flip of the last commit land before the EPDC reads the scanout
+            struct timespec nt;
+            clock_gettime(1, &nt);
+            unsigned long long now = (unsigned long long)nt.tv_sec * 1000000ull + (unsigned long long)nt.tv_nsec / 1000;
+            unsigned long long wait = (unsigned long long)prop_int("persist.boox.epdc.flip_ms", 40) * 1000ull;
+            if (now - g_commit_us < wait) usleep((u32)(wait - (now - g_commit_us)));
+            f = g_frames;                                 // a newer commit may have arrived meanwhile
         }
         g_done = f;
         it.a = prop_int("persist.boox.epdc.a", 0);
@@ -436,7 +471,7 @@ static void *epdc_thread(void *unused) {
         v.begin = &it; v.end = &it + 1; v.cap = &it + 1;
         int r = set_list(0, (uptr)prop_int("persist.boox.epdc.disp", 0), &v);
         static u32 n;
-        if (++n <= 3 || n % 200 == 0)
+        if (++n <= 3 || n % 200 == 0 || prop_int("sys.boox.epdc.verbose", 0))   // verbose: every update (bench)
             __android_log_print(4, TAG, "setEpdcList #%u -> %d item [%d %d %d %d] mode=%d", n, r, it.a, it.b, it.c, it.d, it.mode);
     }
     return 0;
@@ -476,7 +511,6 @@ static void probe(int fd) {
 
 int drmModeAtomicCommit(int fd, void *req, u32 flags, void *user) {
     if (!real_commit) real_commit = (commit_fn)dlsym(RTLD_NEXT, "drmModeAtomicCommit");
-    g_frames++;
     if (req) {
         g_drm_fd = fd;
         if (!g_nplanes) {                                 // FB_ID / IN_FENCE_FD have a different prop id per plane
@@ -540,7 +574,20 @@ int drmModeAtomicCommit(int fd, void *req, u32 flags, void *user) {
                 int fence = -1;                           // wait for the GPU to finish this frame
                 for (u32 i = 0; i < rq->cursor; i++)
                     if (rq->items[i].obj == best_obj && is_fence_prop(rq->items[i].obj, rq->items[i].prop)) fence = (int)(long long)rq->items[i].val;
-                if (fence >= 0) { struct pollfd pf = {fence, 1 /*POLLIN*/, 0}; poll(&pf, 1, 100); }
+                // Wait for the GPU. 100 ms was too short for a new full-screen bitmap: the diff then read a
+                // half-drawn buffer, updated only the drawn rows, and the rest of the panel kept the old image
+                // until the next change (bench 2026-11-29). The kernel waits for this fence anyway, so a longer
+                // wait costs nothing extra.
+                if (fence >= 0) {
+                    struct pollfd pf = {fence, 1 /*POLLIN*/, 0};
+                    struct timespec f0, f1;
+                    clock_gettime(1, &f0);
+                    int pr = poll(&pf, 1, prop_int("persist.boox.epdc.fence_ms", 1000));
+                    clock_gettime(1, &f1);
+                    long ms = (f1.tv_sec - f0.tv_sec) * 1000 + (f1.tv_nsec - f0.tv_nsec) / 1000000;
+                    if (pr == 0 || ms >= 50)
+                        __android_log_print(pr == 0 ? 5 : 4, TAG, "fence %s after %ld ms", pr == 0 ? "TIMEOUT" : "slow", ms);
+                }
                 struct timespec t0, t1;
                 clock_gettime(1, &t0);
                 lock();
@@ -555,7 +602,7 @@ int drmModeAtomicCommit(int fd, void *req, u32 flags, void *user) {
                 unlock();
                 clock_gettime(1, &t1);
                 static u32 pn;
-                if (++pn <= 5 || pn % 100 == 0)
+                if (++pn <= 5 || pn % 100 == 0 || prop_int("sys.boox.epdc.verbose", 0))
                     __android_log_print(4, TAG, "frame fb=%u d=%d [%d %d %d %d] %ld us", best, d, x, y, r, b,
                                         (t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
             }
@@ -574,5 +621,15 @@ int drmModeAtomicCommit(int fd, void *req, u32 flags, void *user) {
             drmModeAtomicAddProperty(req, g_plane, g_prop_addr, (u64)(uptr)&g_upd);
         }
     }
-    return real_commit(fd, req, flags, user);
+    // Signal the update thread only AFTER the real commit: counted at entry, the thread could send the EPDC
+    // update before this commit ran, and the EPDC refreshed from the old scanout. The panel then kept the old
+    // image until something else changed (bench 2026-11-29: 2-3 of 20 full-screen changes lost although
+    // setEpdcList returned 0; owner: white screen until the power key). The commit is non-blocking, so the
+    // thread also waits flip_ms after it (g_commit_us).
+    int ret = real_commit(fd, req, flags, user);
+    struct timespec ct;
+    clock_gettime(1, &ct);
+    g_commit_us = (unsigned long long)ct.tv_sec * 1000000ull + (unsigned long long)ct.tv_nsec / 1000;
+    g_frames++;
+    return ret;
 }

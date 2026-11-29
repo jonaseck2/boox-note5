@@ -51,3 +51,9 @@ Measured, not inferred. `booxctl bench wedge|blend|transitions <dir>` shows test
 - **Consequence:** the light curve starts every grey at `floor` 76 and keeps true black (input ≤ `black`) at 0. Measured through the curve: four more visible dark steps (inputs 34–85 now read −0.01 to 0.17, previously all black).
 - `dark_floor` 64 is inside the dead zone, so it cannot lighten dark pages on wf4.
 - **Bench traps:** `panel_clean` leaves the EPDC believing the old image is shown, so the next update skips pixels. Prime with flat black, then flat white, instead. ECC alignment diverges on flat steps, so use the corner warp only. About 1 capture in 4 shows the previous white frame, and `wedge` retries it.
+- **Lost updates (open, 2026-11-29):** `booxctl bench drops` alternates full-content black/white 20 times with the tone pass and cleans off. 0–3 of 20 changes never reach the panel although `setEpdcList` returns 0, and a second camera capture confirms it. The owner's "white screen until the power key" is probably this. Found and fixed on the way, none proven to change the rate:
+  - The update thread was signalled before the real commit ran. It is now signalled after the commit, plus `flip_ms` 40.
+  - The fence wait was 100 ms. It is now `fence_ms` 1000, and no timeouts were logged at either value.
+  - A commit can carry a half-drawn buffer. `rescan` re-diffs the last buffer after 300 ms idle, and it found changes in 6 of 20 transitions.
+  - A partial-mode "confirm" re-send cannot help: the EPDC treats its last target as shown. Rejected.
+  - Also: about 1 in 10 camera stills is the previous frame (avfoundation buffer). `drops` re-captures before it counts a drop.
