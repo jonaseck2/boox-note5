@@ -2,7 +2,7 @@ import numpy as np
 from booxctl import audit
 
 # Curve v1 values: these tests pin the tile logic (photo test, bold, outlines), not the curve shape.
-P = dict(black=40, white=235, knee_out=0, mid=0, pct=35, adaptive=1, bold=1, bold_step=1, edge_level=140)
+P = dict(black=40, white=235, knee_out=0, floor=0, mid=0, pct=35, adaptive=1, bold=1, bold_step=1, edge_level=140)
 
 
 def test_text_tile_curve_maps_near_white_to_white_and_dark_to_black():
@@ -162,5 +162,13 @@ def test_bold_ignores_image_texture():
     img = np.full((32, 64, 3), 255, np.uint8)
     img[:, 10:30] = np.array([150, 170] * 10, np.uint8)[None, :, None]   # fine texture, steps of 20
     pred = audit.simulate(img, {})
-    assert pred[5, 11] == audit.lut(*[audit.DEFAULTS[k] for k in ("black", "white", "knee_in", "knee_out")],
-                                    mid=audit.DEFAULTS["mid"])[170]
+    assert pred[5, 11] == audit.lut(*[audit.DEFAULTS[k] for k in ("black", "white", "knee_in", "knee_out", "floor")],
+                                    mid=audit.DEFAULTS["mid"], zero_black=True)[170]
+
+
+def test_light_curve_starts_above_the_wf4_dead_zone_and_keeps_true_black():
+    """Bench 2026-11-29: waveform 0x904 renders outputs 0-68 as one black. Greys start at the floor."""
+    L = audit.lut(*[audit.DEFAULTS[k] for k in ("black", "white", "knee_in", "knee_out")],
+                  floor=audit.DEFAULTS["floor"], mid=audit.DEFAULTS["mid"], zero_black=True)
+    b = audit.DEFAULTS["black"]
+    assert L[b] == 0 and L[b + 1] >= 76 and L[238] in range(200, 215) and L[255] == 255

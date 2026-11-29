@@ -136,12 +136,12 @@ static volatile int g_pl = 1 << 30, g_pt = 1 << 30, g_pr = -1, g_pb = -1;   // p
  * segment (t + mid% * t(1-t)). ONE curve per profile for every tile: a separate photo curve rendered the same
  * input differently in neighbouring 32 px tiles, so wallpapers and backgrounds showed squares (owner photo
  * 2026-11-29). Light: the 238 page tier renders grey, 249/255 cards white. Dark: black lifted to a floor. */
-static void fill_lut(unsigned char *lut, int bl, int wh, int ki, int ko, int fl, int mid) {
+static void fill_lut(unsigned char *lut, int bl, int wh, int ki, int ko, int fl, int mid, int zb) {
     if (wh <= bl) wh = bl + 1;
     int knee = ki > bl && ki < wh && ko > fl;
     for (int i = 0; i < 256; i++) {
         int v;
-        if (i <= bl) v = fl;
+        if (i <= bl) v = zb ? 0 : fl;
         else if (i >= wh) v = 255;
         else if (knee && i > ki) v = ko + (i - ki) * (255 - ko) / (wh - ki);
         else {
@@ -162,19 +162,22 @@ static volatile int g_flip;                              // profile changed: cle
 
 static int build_lut(void) {                              // returns 1 when the curve changed
     int bl = prop_int("persist.boox.lut.black", 32), wh = prop_int("persist.boox.lut.white", 248);
-    int ki = prop_int("persist.boox.lut.knee_in", 240), ko = prop_int("persist.boox.lut.knee_out", 208), fl = 0;
+    int ki = prop_int("persist.boox.lut.knee_in", 240), ko = prop_int("persist.boox.lut.knee_out", 208);
+    // floor (panel bench 2026-11-29): waveform 0x904 renders outputs 0-68 as one black, so every grey starts
+    // at 76 and only input <= black outputs 0 (true black). zb: zero black (light profile only).
+    int fl = prop_int("persist.boox.lut.floor", 76), zb = 1;
     int mid = prop_int("persist.boox.lut.mid", 30);
     if (g_dark) {
         bl = prop_int("persist.boox.lut.dark_black", 16); wh = prop_int("persist.boox.lut.dark_white", 160);
-        ki = ko = mid = 0; fl = prop_int("persist.boox.lut.dark_floor", 64);
+        ki = ko = mid = zb = 0; fl = prop_int("persist.boox.lut.dark_floor", 64);
     }
-    unsigned key = ((((((unsigned)bl * 256 + wh) * 7 + ki) * 7 + ko) * 7 + fl) * 31 + mid) * 2 + (unsigned)g_dark;
+    unsigned key = ((((((unsigned)bl * 256 + wh) * 7 + ki) * 7 + ko) * 7 + fl) * 31 + mid) * 2 + (unsigned)g_dark + (unsigned)zb * 4;
     // Tile-logic props too: a change must re-map the cached raw rows, not only new content.
     key = key * 31 + (unsigned)(prop_int("persist.boox.lut.adaptive", 1) * 1000 + prop_int("persist.boox.lut.photo_pct", 35)
           + prop_int("persist.boox.lut.bold", 1) * 7 + prop_int("persist.boox.lut.bold_step", 64) * 13);
     if ((int)key == g_lut_key) return 0;
     g_lut_key = (int)key;
-    fill_lut(g_lut, bl, wh, ki, ko, fl, mid);
+    fill_lut(g_lut, bl, wh, ki, ko, fl, mid, zb);
     return 1;
 }
 

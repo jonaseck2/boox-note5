@@ -4,8 +4,8 @@
      installed into /system/app through a Magisk module. See README.md. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.boox.einksettings"
-    android:versionCode="11"
-    android:versionName="1.10">
+    android:versionCode="12"
+    android:versionName="1.11">
 
     <!-- targetSdk 34: avoids forced edge-to-edge (targetSdk 35+), which would draw the
          framework preference list under the status bar. -->
@@ -43,6 +43,14 @@
                 android:name="com.android.settings.order"
                 android:value="100" />
         </activity>
+
+        <!-- Panel bench test patterns (booxctl bench). -->
+        <activity
+            android:name=".PatternActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
 
         <service
             android:name=".WarmthTile"

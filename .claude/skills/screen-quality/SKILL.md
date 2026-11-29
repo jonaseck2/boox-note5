@@ -41,3 +41,13 @@ A screen passes when no element is `vanishes`, photos keep visible detail in sha
 - **Consistency:** E-ink settings (our app) spaces its options unlike Wi-Fi settings. Open.
 - 2026-11-28, round 2: the camera ratio fell from 59 vanishing elements to 1 while absolute camera contrast stayed the same (median 56 → 54). The ratio is relative to the prediction, so a curve that lowers the predicted contrast also lowers the bar. Never read a ratio improvement across a curve change as a legibility gain. Compare absolute `cam_contrast` between sweeps. A rule on absolute contrast fit only 23 of 30. Element scores do not capture the owner's judgement of surfaces.
 - **Rejected 2026-11-29: a separate photo curve.** Per-32-px-tile curves render the same input differently in neighbouring tiles. With v2 (photo floor 40, midtone lift) the owner photographed squares across the Great Wave wallpaper and flat backgrounds. Every tile now uses one curve per profile. Photo tiles only skip bold. Bold acts only on steps ≥ `bold_step` 64, so image texture in non-photo tiles is not thickened into squares. Revisit only with a per-pixel blend that cannot seam (`test_flat_background_is_identical_in_photo_and_text_tiles`).
+
+## Panel characteristics (`booxctl bench`, 2026-11-29)
+
+Measured, not inferred. `booxctl bench wedge|blend|transitions <dir>` shows test patterns from `org.boox.einksettings/.PatternActivity` and reads them through the camera. Readings are normalised per frame against black/white edge strips (camera exposure), then flat-fielded per pixel against all-0/all-255 frames. Room-light glare on the glass otherwise adds up to 0.3 on the top half. Recalibrate (`booxctl calibrate`) whenever the tablet moves. Repeatability is ±0.03–0.07.
+
+- **Bare panel, waveform `0x904` (default):** outputs 0–68 render as one black. Above 85 the response is about linear to white (0.14 at 85, 0.97 at 255), and every step of 17 is distinct.
+- **Waveform `0x903`:** dark levels separate (0.03 at 51, 0.13 at 85). It flashes far more (96 % against 55 % flash area, 2026-11-14), so it is not the fix.
+- **Consequence:** the light curve starts every grey at `floor` 76 and keeps true black (input ≤ `black`) at 0. Measured through the curve: four more visible dark steps (inputs 34–85 now read −0.01 to 0.17, previously all black).
+- `dark_floor` 64 is inside the dead zone, so it cannot lighten dark pages on wf4.
+- **Bench traps:** `panel_clean` leaves the EPDC believing the old image is shown, so the next update skips pixels. Prime with flat black, then flat white, instead. ECC alignment diverges on flat steps, so use the corner warp only. About 1 capture in 4 shows the previous white frame, and `wedge` retries it.

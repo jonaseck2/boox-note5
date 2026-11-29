@@ -38,6 +38,10 @@ def main(argv=None):
     pf.add_argument("dir", type=Path)
     pf.add_argument("--action", default="", help="adb shell command run 3.5 s into the recording (ffmpeg needs ~2 s to start)")
     pf.add_argument("--seconds", type=float, default=7.0)
+    pbn = sub.add_parser("bench", help="panel bench: wedge | blend | transitions, measured through the camera")
+    pbn.add_argument("what", choices=["wedge", "blend", "transitions"])
+    pbn.add_argument("dir", type=Path)
+    pbn.add_argument("--mode", type=lambda v: int(v, 0), help="list_mode (waveform) for transitions, e.g. 0x904")
     pt = sub.add_parser("tap", help="tap the on-screen element with this text or content-desc")
     pt.add_argument("text")
     pr = sub.add_parser("release", help="build (and publish) a glue release bundle")
@@ -115,6 +119,15 @@ def main(argv=None):
         ok = ui.tap_text(dev, a.text)
         print("tapped" if ok else f"not found: {a.text}")
         return 0 if ok else 1
+    if a.cmd == "bench":
+        from . import bench
+        import json
+        cf = Path.home() / "boox-backups" / "camera-corners.json"
+        if not cf.exists():
+            print("calibrate the camera first: booxctl calibrate")
+            return 1
+        bench.run(dev, a.dir, a.what, json.loads(cf.read_text()), mode=a.mode)
+        return 0
     if a.cmd == "flicker":
         from . import flicker
         import json

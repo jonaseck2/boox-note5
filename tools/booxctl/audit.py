@@ -18,18 +18,21 @@ B = 32  # shim band/tile size
 # Light: (black,0)-(knee_in,knee_out) with a midtone lift, then steep to (white,255), so the 238 page tier
 # renders grey and 249/255 cards white. Dark pages: black lifted to dark_floor (ghosting). Photo tiles only
 # skip the bold pass. Bold acts on steps of at least bold_step, so image texture is not thickened.
-DEFAULTS = {"black": 32, "white": 248, "knee_in": 240, "knee_out": 208, "mid": 30, "pct": 35, "adaptive": 1,
+# floor (bench 2026-11-29): waveform 0x904 renders outputs 0-68 as one black, so every grey starts at 76
+# and only input <= black outputs 0 (true black, identical on wf4, a clean black under the 0x13 clean).
+DEFAULTS = {"black": 32, "white": 248, "knee_in": 240, "knee_out": 208, "floor": 76, "mid": 30, "pct": 35, "adaptive": 1,
             "bold": 1, "bold_step": 64, "auto_dark": 1, "dark_black": 16, "dark_white": 160, "dark_floor": 64,
             "dark_frac": 60, "dark_photo_lo": 72, "edges": 1, "edge_level": 110}
 
 
-def curve(i: int, black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0) -> int:
+def curve(i: int, black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0,
+          zero_black: bool = False) -> int:
     """One LUT entry, in the shim's integer arithmetic (fill_lut). Knee: (black,floor)-(knee_in,knee_out)-
     (white,255). mid: t + mid% * t(1-t) on the lower segment (or the whole line without a knee)."""
     if white <= black:
         white = black + 1
     if i <= black:
-        return floor
+        return 0 if zero_black else floor
     if i >= white:
         return 255
     knee = black < knee_in < white and knee_out > floor
@@ -43,8 +46,9 @@ def curve(i: int, black: int, white: int, knee_in: int = 0, knee_out: int = 0, f
     return floor + t * (hi_o - floor) // 1000
 
 
-def lut(black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0) -> np.ndarray:
-    return np.array([curve(i, black, white, knee_in, knee_out, floor, mid) for i in range(256)], np.uint8)
+def lut(black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0,
+        zero_black: bool = False) -> np.ndarray:
+    return np.array([curve(i, black, white, knee_in, knee_out, floor, mid, zero_black) for i in range(256)], np.uint8)
 
 
 def _lut(black: int, white: int) -> np.ndarray:
@@ -101,7 +105,7 @@ def simulate(img_bgr: np.ndarray, p: dict) -> np.ndarray:
     if dark:
         text = lut(p["dark_black"], p["dark_white"], floor=p["dark_floor"])[luma]
     else:
-        text = lut(p["black"], p["white"], p["knee_in"], p["knee_out"], mid=p["mid"])[luma]
+        text = lut(p["black"], p["white"], p["knee_in"], p["knee_out"], p["floor"], p["mid"], zero_black=True)[luma]
     out = text
     if p.get("bold", 1):
         prev = text.copy()                              # no left neighbour (row start, after a photo pixel): itself
