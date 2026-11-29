@@ -2,8 +2,7 @@ import numpy as np
 from booxctl import audit
 
 # Curve v1 values: these tests pin the tile logic (photo test, bold, outlines), not the curve shape.
-P = dict(black=40, white=235, knee_out=0, pblack=16, pwhite=245, pfloor=0, pmid=0, pct=35, adaptive=1, bold=1,
-         edge_level=140)
+P = dict(black=40, white=235, knee_out=0, mid=0, pct=35, adaptive=1, bold=1, bold_step=1, edge_level=140)
 
 
 def test_text_tile_curve_maps_near_white_to_white_and_dark_to_black():
@@ -18,13 +17,6 @@ def test_bold_extends_dark_stroke_one_pixel_right():
     img[:, 10] = 0
     pred = audit.simulate(img, P)
     assert pred[5, 10] == 0 and pred[5, 11] == 0 and pred[5, 12] == 255
-
-
-def test_photo_tile_gets_gentle_curve():
-    img = np.tile(np.linspace(60, 200, 32, dtype=np.uint8), (32, 1))[:, :, None].repeat(3, 2)
-    pred = audit.simulate(img, P)
-    # a mid-grey photo tile keeps mid tones (gentle 16/245) instead of the strong curve
-    assert abs(int(pred[0, 16]) - int((int(img[0, 16, 0]) - 16) * 255 / 229)) <= 1
 
 
 def test_score_flags_light_grey_text_on_white():
@@ -142,15 +134,33 @@ def test_dark_page_lifts_black_and_separates_panels():
     assert pred[10, 10] >= 60 and int(pred[64, 64]) - int(pred[10, 10]) >= 12
 
 
-def test_photo_curve_has_floor_and_brighter_midtones():
-    """Storytel / image search: 'avoid black'; Chrome: 'the beard is brighter than the prediction'."""
-    lut = audit.lut(16, 245, floor=40, mid=30)
-    assert lut[0] == 40 and lut[255] == 255 and lut[130] > 40 + (130 - 16) * 215 // 229
-
-
 def test_dark_page_photo_uses_dark_floor_so_tiles_do_not_seam():
     img = np.full((128, 128, 3), 19, np.uint8)
     img[32:64, 32:64] = np.tile(np.linspace(80, 200, 32, dtype=np.uint8), (32, 1))[:, :, None]
     img[40, 40] = 19                                       # a black pixel inside the photo tile
     pred = audit.simulate(img, {})
     assert pred[40, 40] == pred[10, 10]
+
+
+# --- v3 (owner 2026-11-29: "square artefacts in images and the background") ---
+
+def test_flat_background_is_identical_in_photo_and_text_tiles():
+    img = np.full((64, 128, 3), 238, np.uint8)
+    img[:, 32:56] = np.tile(np.linspace(80, 200, 24, dtype=np.uint8), (64, 1))[:, :, None]   # photo tile 32..63
+    pred = audit.simulate(img, {})
+    assert pred[20, 60] == pred[20, 100]
+
+
+def test_dark_background_is_identical_in_photo_and_text_tiles():
+    img = np.full((64, 128, 3), 20, np.uint8)
+    img[:, 32:56] = np.tile(np.linspace(80, 200, 24, dtype=np.uint8), (64, 1))[:, :, None]
+    pred = audit.simulate(img, {"auto_dark": 0})
+    assert pred[20, 60] == pred[20, 100]
+
+
+def test_bold_ignores_image_texture():
+    img = np.full((32, 64, 3), 255, np.uint8)
+    img[:, 10:30] = np.array([150, 170] * 10, np.uint8)[None, :, None]   # fine texture, steps of 20
+    pred = audit.simulate(img, {})
+    assert pred[5, 11] == audit.lut(*[audit.DEFAULTS[k] for k in ("black", "white", "knee_in", "knee_out")],
+                                    mid=audit.DEFAULTS["mid"])[170]

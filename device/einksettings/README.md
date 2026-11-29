@@ -7,7 +7,7 @@ The screen sets the properties that `device/epdcshim` reads live. Pipeline detai
 | Control | Property | Values |
 |---|---|---|
 | Contrast curve | `persist.boox.lut.enable` | 1 / 0 |
-| Black point | `persist.boox.lut.black` | 0–96, default 40 |
+| Black point | `persist.boox.lut.black` | 0–96, default 32 |
 | White point | `persist.boox.lut.white` | 160–255, default 248 (curve v2: the 238 page tier renders light grey, 249/255 cards white). Must be at least 64 above black. |
 | Waveform for interaction | `persist.boox.epdc.list_mode` | 2308 (wf4, default), 2305 (wf1), 2307 (wf3). No other value. Waveform-2 mode words panic the kernel. |
 | Ghosting clean | `persist.boox.epdc.clean_after`, `persist.boox.epdc.clean_mode` | Off = `clean_mode=0`. A count N = `clean_after=N`, `clean_mode=16`. |

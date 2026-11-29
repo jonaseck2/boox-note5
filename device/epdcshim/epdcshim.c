@@ -128,26 +128,30 @@ static struct fbent *fb_lookup(u32 id) {
  * cannot reuse the buffer meanwhile. Every pixel with alpha 0xFF is mapped luma -> g_lut and written
  * back as grey with alpha 0xFE: idempotent, so a buffer SF re-presents from its cache is not mapped
  * twice. The diff runs on the mapped values against the previous mapped frame. */
-static unsigned char g_lut[256], g_lutp[256];            // text/UI curve, photo curve
+static unsigned char g_lut[256];                         // the one curve for every tile
 static int g_lut_key = -1;
 static volatile int g_pl = 1 << 30, g_pt = 1 << 30, g_pr = -1, g_pb = -1;   // pending rect for the thread
 
-/* Curve (mirrored by tools/booxctl/audit.py curve): knee (bl,fl)-(ki,ko)-(wh,255), or linear with a
- * midtone lift t + mid% * t(1-t). v2 (owner review 2026-11-28): the 238 page tier renders light grey and
- * 249/255 cards white, dark pages lift black to a floor (ghosting), photos get a floor and brighter mids. */
+/* Curve (mirrored by tools/booxctl/audit.py curve): knee (bl,fl)-(ki,ko)-(wh,255); mid lifts the lower
+ * segment (t + mid% * t(1-t)). ONE curve per profile for every tile: a separate photo curve rendered the same
+ * input differently in neighbouring 32 px tiles, so wallpapers and backgrounds showed squares (owner photo
+ * 2026-11-29). Light: the 238 page tier renders grey, 249/255 cards white. Dark: black lifted to a floor. */
 static void fill_lut(unsigned char *lut, int bl, int wh, int ki, int ko, int fl, int mid) {
     if (wh <= bl) wh = bl + 1;
+    int knee = ki > bl && ki < wh && ko > fl;
     for (int i = 0; i < 256; i++) {
         int v;
         if (i <= bl) v = fl;
         else if (i >= wh) v = 255;
-        else if (ki > bl && ki < wh && ko > fl)
-            v = i <= ki ? fl + (i - bl) * (ko - fl) / (ki - bl) : ko + (i - ki) * (255 - ko) / (wh - ki);
-        else if (!mid) v = fl + (i - bl) * (255 - fl) / (wh - bl);
+        else if (knee && i > ki) v = ko + (i - ki) * (255 - ko) / (wh - ki);
         else {
-            int t = (i - bl) * 1000 / (wh - bl);
-            t = t + mid * t * (1000 - t) / 100000;
-            v = fl + t * (255 - fl) / 1000;
+            int hi = knee ? ki : wh, ho = knee ? ko : 255;
+            if (!mid) v = fl + (i - bl) * (ho - fl) / (hi - bl);
+            else {
+                int t = (i - bl) * 1000 / (hi - bl);
+                t = t + mid * t * (1000 - t) / 100000;
+                v = fl + t * (ho - fl) / 1000;
+            }
         }
         lut[i] = (unsigned char)(v < 0 ? 0 : v > 255 ? 255 : v);
     }
@@ -156,22 +160,21 @@ static void fill_lut(unsigned char *lut, int bl, int wh, int ki, int ko, int fl,
 static int g_dark;                                       // 1 = dark-page profile (see dark_frame)
 static volatile int g_flip;                              // profile changed: clean once at the next idle
 
-static int build_lut(void) {                              // returns 1 when the curves changed
-    int bl = prop_int("persist.boox.lut.black", 40), wh = prop_int("persist.boox.lut.white", 248);
+static int build_lut(void) {                              // returns 1 when the curve changed
+    int bl = prop_int("persist.boox.lut.black", 32), wh = prop_int("persist.boox.lut.white", 248);
     int ki = prop_int("persist.boox.lut.knee_in", 240), ko = prop_int("persist.boox.lut.knee_out", 208), fl = 0;
+    int mid = prop_int("persist.boox.lut.mid", 30);
     if (g_dark) {
         bl = prop_int("persist.boox.lut.dark_black", 16); wh = prop_int("persist.boox.lut.dark_white", 160);
-        ki = ko = 0; fl = prop_int("persist.boox.lut.dark_floor", 64);
+        ki = ko = mid = 0; fl = prop_int("persist.boox.lut.dark_floor", 64);
     }
-    int pb = prop_int("persist.boox.lut.pblack", 16), pw = prop_int("persist.boox.lut.pwhite", 245);
-    int pfl = g_dark ? fl : prop_int("persist.boox.lut.pfloor", 40), pmid = prop_int("persist.boox.lut.pmid", 30);
-    int adaptive = prop_int("persist.boox.lut.adaptive", 1), pct = prop_int("persist.boox.lut.photo_pct", 35);
-    unsigned key = (((((((unsigned)bl * 256 + wh) * 7 + ki) * 7 + ko) * 7 + fl) * 31 + pb) * 31 + pw) * 31 + pfl * 7 + pmid;
-    key = key * 31 + adaptive * 1000 + pct + prop_int("persist.boox.lut.bold", 1) * 7 + g_dark * 100000;
+    unsigned key = ((((((unsigned)bl * 256 + wh) * 7 + ki) * 7 + ko) * 7 + fl) * 31 + mid) * 2 + (unsigned)g_dark;
+    // Tile-logic props too: a change must re-map the cached raw rows, not only new content.
+    key = key * 31 + (unsigned)(prop_int("persist.boox.lut.adaptive", 1) * 1000 + prop_int("persist.boox.lut.photo_pct", 35)
+          + prop_int("persist.boox.lut.bold", 1) * 7 + prop_int("persist.boox.lut.bold_step", 64) * 13);
     if ((int)key == g_lut_key) return 0;
     g_lut_key = (int)key;
-    fill_lut(g_lut, bl, wh, ki, ko, fl, 0);
-    fill_lut(g_lutp, pb, pw, 0, 0, pfl, pmid);
+    fill_lut(g_lut, bl, wh, ki, ko, fl, mid);
     return 1;
 }
 
@@ -221,15 +224,15 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
     }
     int x0 = (int)w, x1 = -1, y0 = (int)e->h, y1 = -1;
     /* Content-adaptive tone mapping in bands of B rows / tiles of B px. A tile whose raw pixels are
-     * more than photo_pct % mid-grey (luma 48..208) is a photo and gets the gentle curve; text/UI
-     * tiles get the strong one. Row status: 0 = equal to the previous mapped frame (skip),
+     * more than photo_pct % mid-grey (luma 48..208) is a photo and skips the bold pass. Every tile
+     * uses the same curve (separate curves seamed at tile edges, 2026-11-29). Row status: 0 = equal to the previous mapped frame (skip),
      * 1 = raw equal to the previous raw frame (reuse the mapping), 2 = new raw content (map),
      * 3 = an already-mapped buffer (alpha 0xFE) with different content (diff only, never re-map). */
     enum { B = 32 };
     static u32 band[B][1920];
     static unsigned char st[B], photo[1920 / B + 1], darkbg[1920 / B + 1];
     int adaptive = prop_int("persist.boox.lut.adaptive", 1), pct = prop_int("persist.boox.lut.photo_pct", 35);
-    int bold = prop_int("persist.boox.lut.bold", 1);
+    int bold = prop_int("persist.boox.lut.bold", 1), bstep = prop_int("persist.boox.lut.bold_step", 64);
     // Outlines (mirrored by tools/booxctl/audit.py edges): Material draws containers in near-white tiers
     // (238 page, 249 card, 255 white) that the text curve maps to one white, so buttons vanish. Where two
     // FLAT near-white surfaces meet, draw edge_level. Antialiased text is not flat, so it is untouched.
@@ -284,13 +287,16 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
                 int prev = -1;                    // -1: no left neighbour (row start, after a photo pixel)
                 for (u32 x = 0; x < w; x++) {
                     u32 v;
-                    if (photo[x / B]) { v = g_lutp[luma(pr[x])]; prev = -1; }
+                    u32 c = g_lut[luma(pr[x])];
+                    if (photo[x / B]) { v = c; prev = -1; }   // photos: same curve, no bold
                     else {
-                        u32 c = g_lut[luma(pr[x])];
-                        v = bold && prev >= 0 && (g_dark || darkbg[x / B] ? (u32)prev > c : (u32)prev < c) ? (u32)prev : c;
+                        // Bold only on stroke steps (>= bold_step), so image texture in non-photo tiles is
+                        // not thickened into visible squares.
+                        int big = prev >= 0 && (prev > (int)c ? prev - (int)c : (int)c - prev) >= bstep;
+                        v = bold && big && (g_dark || darkbg[x / B] ? (u32)prev > c : (u32)prev < c) ? (u32)prev : c;
                         prev = (int)c;
                     }
-                    if (edges && !photo[x / B] && x >= 2 && x + 1 < w && v > elev) {
+                    if (edges && x >= 2 && x + 1 < w && v > elev) {
                         u32 c = luma(pr[x]), b = luma(pr[x - 1]);
                         int e = c >= 230 && b >= 230 && (c > b ? c - b : b - c) >= 4 &&
                                 luma(pr[x - 2]) == b && luma(pr[x + 1]) == c;

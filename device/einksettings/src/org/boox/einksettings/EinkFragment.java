@@ -36,7 +36,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
     private static final Map<String, Integer> DEFAULTS = new LinkedHashMap<>();
     static {
         DEFAULTS.put(LUT_ENABLE, 1);
-        DEFAULTS.put(LUT_BLACK, 40);
+        DEFAULTS.put(LUT_BLACK, 32);
         DEFAULTS.put(LUT_WHITE, 248);
         DEFAULTS.put(CLEAN_MODE, 0x13); // full update, waveform 3. 0x10 can end on a white panel (2026-11-28)
         DEFAULTS.put(CLEAN_AFTER, 30);
@@ -136,7 +136,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
 
         reset = new Preference(a);
         reset.setTitle("Reset to defaults");
-        reset.setSummary("Black 40, white 248, photo-aware, bold, waveform 4, clean after 30");
+        reset.setSummary("Black 32, white 248, photo-aware, bold, waveform 4, clean after 30");
         reset.setOnPreferenceClickListener(p -> {
             write(DEFAULTS, "Defaults restored");
             return true;

@@ -12,33 +12,35 @@ import numpy as np
 B = 32  # shim band/tile size
 
 
-# Shim lut.* props and their defaults (mirrors epdcshim.c build_lut). Curve v2 (owner review 2026-11-28):
-# the 238 page tier renders light grey and 249/255 cards white (knee), dark pages lift black to a floor
-# and spread their tones (ghosting, panels on dark surfaces), photos get a floor and brighter midtones.
-DEFAULTS = {"black": 40, "white": 248, "knee_in": 240, "knee_out": 208, "pblack": 16, "pwhite": 245,
-            "pfloor": 40, "pmid": 30, "pct": 35, "adaptive": 1, "bold": 1, "auto_dark": 1, "dark_black": 16,
-            "dark_white": 160, "dark_floor": 64, "dark_frac": 60, "dark_photo_lo": 72, "edges": 1,
-            "edge_level": 110}
+# Shim lut.* props and their defaults (mirrors epdcshim.c build_lut). ONE curve per profile for every tile:
+# a separate photo curve made the same input render differently in neighbouring 32 px tiles, so flat
+# backgrounds and wallpapers showed squares (owner photo 2026-11-29; rejected design, see screen-quality).
+# Light: (black,0)-(knee_in,knee_out) with a midtone lift, then steep to (white,255), so the 238 page tier
+# renders grey and 249/255 cards white. Dark pages: black lifted to dark_floor (ghosting). Photo tiles only
+# skip the bold pass. Bold acts on steps of at least bold_step, so image texture is not thickened.
+DEFAULTS = {"black": 32, "white": 248, "knee_in": 240, "knee_out": 208, "mid": 30, "pct": 35, "adaptive": 1,
+            "bold": 1, "bold_step": 64, "auto_dark": 1, "dark_black": 16, "dark_white": 160, "dark_floor": 64,
+            "dark_frac": 60, "dark_photo_lo": 72, "edges": 1, "edge_level": 110}
 
 
 def curve(i: int, black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0) -> int:
     """One LUT entry, in the shim's integer arithmetic (fill_lut). Knee: (black,floor)-(knee_in,knee_out)-
-    (white,255). mid: t + mid% * t(1-t), a midtone lift for photos."""
+    (white,255). mid: t + mid% * t(1-t) on the lower segment (or the whole line without a knee)."""
     if white <= black:
         white = black + 1
     if i <= black:
         return floor
     if i >= white:
         return 255
-    if black < knee_in < white and knee_out > floor:
-        if i <= knee_in:
-            return floor + (i - black) * (knee_out - floor) // (knee_in - black)
+    knee = black < knee_in < white and knee_out > floor
+    if knee and i > knee_in:
         return knee_out + (i - knee_in) * (255 - knee_out) // (white - knee_in)
+    hi_i, hi_o = (knee_in, knee_out) if knee else (white, 255)
     if not mid:
-        return floor + (i - black) * (255 - floor) // (white - black)
-    t = (i - black) * 1000 // (white - black)
+        return floor + (i - black) * (hi_o - floor) // (hi_i - black)
+    t = (i - black) * 1000 // (hi_i - black)
     t = t + mid * t * (1000 - t) // 100000
-    return floor + t * (255 - floor) // 1000
+    return floor + t * (hi_o - floor) // 1000
 
 
 def lut(black: int, white: int, knee_in: int = 0, knee_out: int = 0, floor: int = 0, mid: int = 0) -> np.ndarray:
@@ -99,16 +101,17 @@ def simulate(img_bgr: np.ndarray, p: dict) -> np.ndarray:
     if dark:
         text = lut(p["dark_black"], p["dark_white"], floor=p["dark_floor"])[luma]
     else:
-        text = lut(p["black"], p["white"], p["knee_in"], p["knee_out"])[luma]
-    pfl = p["dark_floor"] if dark else p["pfloor"]       # one floor per page, or photo tiles seam
-    out = np.where(photo, lut(p["pblack"], p["pwhite"], floor=pfl, mid=p["pmid"])[luma], text)
+        text = lut(p["black"], p["white"], p["knee_in"], p["knee_out"], mid=p["mid"])[luma]
+    out = text
     if p.get("bold", 1):
         prev = text.copy()                              # no left neighbour (row start, after a photo pixel): itself
         prev[:, 1:] = np.where(photo[:, :-1], text[:, 1:], text[:, :-1])
+        step = np.abs(prev.astype(int) - text.astype(int)) >= p["bold_step"]
         lighter = np.ones_like(darkbg) if dark else darkbg
-        out = np.where(photo, out, np.where(lighter, np.maximum(text, prev), np.minimum(text, prev)))
+        bolded = np.where(lighter, np.maximum(text, prev), np.minimum(text, prev))
+        out = np.where(photo | ~step, text, bolded)
     if p.get("edges", 1) and not dark:
-        out = np.where(edges(luma) & ~photo, np.minimum(out, p["edge_level"]), out)
+        out = np.where(edges(luma), np.minimum(out, p["edge_level"]), out)
     return out.astype(np.uint8)
 
 
