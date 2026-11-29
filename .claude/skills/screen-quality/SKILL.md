@@ -57,3 +57,7 @@ Measured, not inferred. `booxctl bench wedge|blend|transitions <dir>` shows test
   - A commit can carry a half-drawn buffer. `rescan` re-diffs the last buffer after 300 ms idle, and it found changes in 6 of 20 transitions.
   - A partial-mode "confirm" re-send cannot help: the EPDC treats its last target as shown. Rejected.
   - Also: about 1 in 10 camera stills is the previous frame (avfoundation buffer). `drops` re-captures before it counts a drop.
+- **Transitions (wf4, 20 grey-to-grey changes):** flash ≤ 0.10 of the range (worst 128→0), settle up to 2.4 s. Fast-mode flash does not cause the owner's flicker. The full-panel cleans did (frame-counted, fixed `9d376d5`).
+- **Blend:** 1 px checkers and lines render lighter than a flat grey of the same mean (0.45–0.50 against 0.36). A 25 % dither reads 0.30, where flat 64 is black, so dithering reaches greys inside the wf4 dead zone (unused option).
+- **Spatial ghost (96 px checker → flat):** after one update, +0.006 on 255, +0.05 on 192 and 128 (the old black areas read lighter). After the `0x13` clean: |ghost| ≤ 0.02.
+- **Front light:** `onyx_bl_br` 0 and 10 give the same normalised response (dead zone 0–68, same slope). Contrast ratio 3.9 → 3.6, so no light-dependent curve is needed in that range. At 28 the camera overexposes and the flat field breaks: unmeasured.

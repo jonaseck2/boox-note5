@@ -267,6 +267,10 @@ def ghost(dev, out: Path, corners, targets=(255, 192, 128), log=print) -> list:
             _show(dev, "flat", v)
             time.sleep(3)
             g1 = ghost_metric(_still(out / f"ghost-{v}-1.jpg", corners, "flat", v), f0, f255)
+            if abs(g1) > 0.5:      # the whole checker still showing: a stale camera frame or a lost update
+                g1b = ghost_metric(_still(out / f"ghost-{v}-1b.jpg", corners, "flat", v), f0, f255)
+                log(f"blocks -> {v}: first reading {g1:+.3f} (checker fully visible), again {g1b:+.3f}")
+                g1 = g1b
         # clean_mode back to its value: allow one clean now (1 gesture, no minimum interval)
         with _Props(dev, **{"persist.boox.epdc.clean_after": 1, "persist.boox.epdc.clean_min_s": 0}):
             _show(dev, "flat", 255 - v if v != 128 else 127)   # one more update so the clean has a rect
