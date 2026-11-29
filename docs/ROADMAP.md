@@ -8,6 +8,7 @@ done.
 
 _Actively building. Link the active plan._
 
+- [Panel bench](plans/2026-11-29-panel-bench.md): camera measurements of the bare panel (curve, blending, transitions)
 - E-ink tuning on the running system (no plan file. Facts: `docs/runbooks/eink-interface.md`): Chrome reading on Omni and HN, ghosting policy. Design: [e-ink AOSP](plans/2026-11-08-eink-aosp-design.md)
 
 ## Next
