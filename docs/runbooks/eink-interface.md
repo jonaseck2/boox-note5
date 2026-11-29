@@ -178,7 +178,8 @@ Sources: the vendor composer and display libraries pulled as root from the runni
   | `0x1000004` | 0.3% | 0 | Panel did not update |
 
 - Full-screen vs changed-rect updates: same flash area (page change 96–98%, volume popup about 2.6%). `update_mode 0` is partial, so the EPDC drives only changed pixels in either case. The rect mainly reduces EPDC work and overlapping updates.
-- Partial modes cannot clean ghosting, because they skip unchanged pixels. Idle clean: after `clean_after` (default 30) fast updates and `clean_idle_ms` (1500) idle, the shim sends one `clean_mode` (default `0x10`, full update) over the union of those rects. This is a deliberate flash. It is set by props, and the Settings entry is open.
+- Partial modes cannot clean ghosting, because they skip unchanged pixels. Idle clean: after `clean_after` (default 10, dark pages 4) **gestures** and `clean_idle_ms` (1500) idle, the shim sends one `clean_mode` (`0x13`, full update) over the union of those rects. A gesture is a burst of frames without a `burst_gap_ms` (300) pause. At most one clean per `clean_min_s` (60), except after a light/dark profile change. This is a deliberate flash.
+- 2026-11-29: the count used to be frames (default 30). One Chrome scroll is about 30 frames, so nearly every scroll ended in a full-panel flash. The shim log showed 2 cleans in 12 s for 3 swipes, and the owner reported flickering. After the change: 0 cleans for the same 3 swipes. `booxctl flicker` cannot separate cleans from scroll animation: its flash area was 32 % with the cleans and 29 % without them.
 - The display can go to `Dozing` (screen off) despite `stay_on_while_plugged_in=7`. The panel then keeps its last image and receives no frames. `input keyevent WAKEUP` before measurements.
 
 ### Panics, part 2, and the tone curve (2026-11-14, shim v3)

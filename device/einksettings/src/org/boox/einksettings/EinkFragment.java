@@ -39,7 +39,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
         DEFAULTS.put(LUT_BLACK, 32);
         DEFAULTS.put(LUT_WHITE, 248);
         DEFAULTS.put(CLEAN_MODE, 0x13); // full update, waveform 3. 0x10 can end on a white panel (2026-11-28)
-        DEFAULTS.put(CLEAN_AFTER, 30);
+        DEFAULTS.put(CLEAN_AFTER, 10);
         DEFAULTS.put(LIST_MODE, 2308);
         DEFAULTS.put(LUT_ADAPTIVE, 1);
         DEFAULTS.put(LUT_BOLD, 1);
@@ -58,7 +58,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
     private static final String[] BLACK_VALUES = {"0", "16", "24", "32", "40", "48", "56", "64", "80", "96"};
     private static final String[] WHITE_VALUES = {"160", "176", "192", "208", "224", "235", "248", "255"};
     private static final String CLEAN_OFF = "off";
-    private static final String[] CLEAN_VALUES = {CLEAN_OFF, "10", "20", "30", "50", "100"};
+    private static final String[] CLEAN_VALUES = {CLEAN_OFF, "5", "10", "20", "40"};
 
     /** Minimum gap between black and white point, so the tone curve stays usable. */
     private static final int MIN_GAP = 64;
@@ -119,7 +119,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
         waveform = list(refreshCat, LIST_MODE, "Waveform for interaction", null, WF_NAMES, WF_VALUES);
         String[] cleanNames = new String[CLEAN_VALUES.length];
         for (int i = 0; i < CLEAN_VALUES.length; i++) {
-            cleanNames[i] = CLEAN_OFF.equals(CLEAN_VALUES[i]) ? "Off" : "After " + CLEAN_VALUES[i] + " updates";
+            cleanNames[i] = CLEAN_OFF.equals(CLEAN_VALUES[i]) ? "Off" : "After " + CLEAN_VALUES[i] + " page changes (max 1 per minute)";
         }
         clean = list(refreshCat, CLEAN_AFTER, "Ghosting clean",
                 "One deliberate full flash after this many fast updates, once the screen is idle",
@@ -136,7 +136,7 @@ public class EinkFragment extends PreferenceFragment implements Preference.OnPre
 
         reset = new Preference(a);
         reset.setTitle("Reset to defaults");
-        reset.setSummary("Black 32, white 248, photo-aware, bold, waveform 4, clean after 30");
+        reset.setSummary("Black 32, white 248, photo-aware, bold, waveform 4, clean after 10 page changes");
         reset.setOnPreferenceClickListener(p -> {
             write(DEFAULTS, "Defaults restored");
             return true;

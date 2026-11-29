@@ -352,7 +352,9 @@ static int process_frame(struct fbent *e, int tone, int *rx, int *ry, int *rr, i
 }
 
 static int u_l = 1 << 30, u_t = 1 << 30, u_r = -1, u_b = -1, u_n;   // union of fast updates since last clean
-static u32 idle_us;
+static u32 idle_us, g_gap_us;   // g_gap_us: idle time before the current update
+static long g_clean_s = -1000;   // monotonic second of the last clean
+static long mono_s(void) { struct timespec t; clock_gettime(1, &t); return (long)t.tv_sec; }
 
 static void send(int a, int b, int c, int d, int mode) {
     struct item it = {a, b, c, d, mode};
@@ -387,16 +389,22 @@ static void *epdc_thread(void *unused) {
             if (g_dark) clean_mode = prop_int("persist.boox.epdc.dark_clean_mode", 0x13);
             // Dark pages ghost more: wf4 does not fully drive large dark areas, so clean sooner there,
             // and once after every light/dark profile change (the whole screen was re-mapped).
-            int clean_after = g_dark ? prop_int("persist.boox.epdc.dark_clean_after", 10)
-                                     : prop_int("persist.boox.epdc.clean_after", 30);
-            if (clean_mode && clean_after > 0 && (u_n >= clean_after || g_flip) && u_r >= 0 &&   // 0 = off, and never an empty rect
+            int clean_after = g_dark ? prop_int("persist.boox.epdc.dark_clean_after", 4)
+                                     : prop_int("persist.boox.epdc.clean_after", 10);
+            // u_n counts GESTURES (bursts of frames), not frames: one Chrome scroll is ~30 frames, so a frame
+            // count flashed the whole panel after almost every scroll (camera 2026-11-29: 2 cleans in 12 s,
+            // flash area 32 % for 3 swipes). At most one clean per clean_min_s, except after a profile change.
+            int spaced = mono_s() - g_clean_s >= prop_int("persist.boox.epdc.clean_min_s", 60);
+            if (clean_mode && clean_after > 0 && ((u_n >= clean_after && spaced) || g_flip) && u_r >= 0 &&   // 0 = off, and never an empty rect
                 idle_us >= (u32)prop_int("persist.boox.epdc.clean_idle_ms", 1500) * 1000u && g_safe) {
+                g_clean_s = mono_s();
                 send(u_l, u_t, u_r, u_b, clean_mode);
-                __android_log_print(4, TAG, "clean [%d %d %d %d] after %d updates", u_l, u_t, u_r, u_b, u_n);
+                __android_log_print(4, TAG, "clean [%d %d %d %d] after %d gestures", u_l, u_t, u_r, u_b, u_n);
                 u_l = u_t = 1 << 30; u_r = u_b = -1; u_n = 0; g_flip = 0;
             }
             continue;
         }
+        g_gap_us = idle_us;
         idle_us = 0;
         if (!g_safe) {                                    // see KERNEL PANIC GUARD in drmModeAtomicCommit
             static u32 un;
@@ -421,7 +429,7 @@ static void *epdc_thread(void *unused) {
         if (it.b < u_t) u_t = it.b;
         if (it.c > u_r) u_r = it.c;
         if (it.d > u_b) u_b = it.d;
-        u_n++;
+        if (!u_n || g_gap_us >= (u32)prop_int("persist.boox.epdc.burst_gap_ms", 300) * 1000u) u_n++;   // a new gesture
         v.begin = &it; v.end = &it + 1; v.cap = &it + 1;
         int r = set_list(0, (uptr)prop_int("persist.boox.epdc.disp", 0), &v);
         static u32 n;

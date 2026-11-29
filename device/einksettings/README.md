@@ -10,7 +10,7 @@ The screen sets the properties that `device/epdcshim` reads live. Pipeline detai
 | Black point | `persist.boox.lut.black` | 0–96, default 32 |
 | White point | `persist.boox.lut.white` | 160–255, default 248 (curve v2: the 238 page tier renders light grey, 249/255 cards white). Must be at least 64 above black. |
 | Waveform for interaction | `persist.boox.epdc.list_mode` | 2308 (wf4, default), 2305 (wf1), 2307 (wf3). No other value. Waveform-2 mode words panic the kernel. |
-| Ghosting clean | `persist.boox.epdc.clean_after`, `persist.boox.epdc.clean_mode` | Off = `clean_mode=0`. A count N = `clean_after=N`, `clean_mode=16`. |
+| Ghosting clean | `persist.boox.epdc.clean_after`, `persist.boox.epdc.clean_mode` | Off = `clean_mode=0`. A count N = `clean_after=N` page changes (a burst of frames without a 300 ms pause), `clean_mode=19`. At most one clean per 60 s (`persist.boox.epdc.clean_min_s`). |
 | Refresh screen now | — | `cat /sys/class/sepdc/debug/panel_clean`, then bumps `sys.boox.epdc.force` |
 | Reset to defaults | all of the above | shim defaults |
 | Light warmth (slider) | `persist.boox.light.warmth` | 0 (cold) – 24 (warmest), default 0. Not touched by Reset. `service.sh` applies it to `onyx_bl_ct` every 2 s. Night Light can only raise it. |
