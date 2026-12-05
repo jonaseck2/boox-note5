@@ -22,11 +22,16 @@ settings put global animator_duration_scale 0
 # /data/misc/adb/adb_keys holds a key (else USB adb would lock out too). Authorized hosts: the keys in
 # that file (USB "Allow" dialog, or append ~/.android/adbkey.pub). persist.boox.adb.tcp=0 turns Wi-Fi
 # adb off. Restarting adbd drops USB adb briefly.
-if [ "$(getprop persist.boox.adb.tcp)" != 0 ] && [ -s /data/misc/adb/adb_keys ] &&
-   { [ "$(getprop ro.adb.secure)" != 1 ] || [ "$(getprop service.adb.tcp.port)" != 5555 ]; }; then
+# Retried every 10 s for 10 min: on 2026-12-05 (boot after an empty battery) one check right after
+# boot_completed skipped the block, and Wi-Fi adb stayed off until the next reboot.
+wifi_adb() {
+  [ "$(getprop persist.boox.adb.tcp)" != 0 ] && [ -s /data/misc/adb/adb_keys ] || return 1
+  [ "$(getprop ro.adb.secure)" = 1 ] && [ "$(getprop service.adb.tcp.port)" = 5555 ] && return 0
   /data/adb/magisk/magisk resetprop ro.adb.secure 1
   setprop service.adb.tcp.port 5555; stop adbd; start adbd
-fi
+  log -t boox-adb "wifi adb on (try $1)"
+}
+( i=1; until wifi_adb $i || [ $i -ge 60 ]; do i=$((i + 1)); sleep 10; done ) &
 
 # 3) Front light follows Android's display brightness. Android drives panel0-backlight (0..255,
 #    through the composer), which has no light behind it on this panel. Mirror it to onyx_bl_br:
