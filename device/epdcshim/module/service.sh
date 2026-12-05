@@ -29,7 +29,7 @@ wifi_adb() {
   [ "$(getprop ro.adb.secure)" = 1 ] && [ "$(getprop service.adb.tcp.port)" = 5555 ] && return 0
   /data/adb/magisk/magisk resetprop ro.adb.secure 1
   setprop service.adb.tcp.port 5555; stop adbd; start adbd
-  log -t boox-adb "wifi adb on (try $1)"
+  echo "$(date "+%F %T") wifi adb on (try $1)" >> /data/adb/boox_events.log
 }
 ( i=1; until wifi_adb $i || [ $i -ge 60 ]; do i=$((i + 1)); sleep 10; done ) &
 
@@ -99,8 +99,10 @@ while true; do
     if [ "$p" = 0 ]; then                  # screen off
       ev "screen off suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
       [ $DEEP = 1 ] && inputs unbind
+      off_at=$(date +%s)
     elif [ "$last" = 0 ]; then             # screen on
       [ $DEEP = 1 ] && inputs bind &
+      off_at=
       ev "screen on suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
     fi
     last=$p
@@ -125,7 +127,17 @@ while true; do
       irq=; ss=; read irq < $TP/drv_irq 2>/dev/null; read ss < $TP/sleep_status 2>/dev/null
       case "$irq/$ss" in *DISABLED*|*/off) bad=$((bad + 1)) ;; *) bad=0 ;; esac
       if [ $bad -ge 2 ] && [ $((t - tfix)) -ge 10 ]; then touch_recover "$irq" "$ss"; tfix=$t; bad=0; fi
-    else bad=0; fi
+    else
+      bad=0
+      # Auto power off, as the stock firmware does: after persist.boox.autooff_h hours (default 24,
+      # 0 = never) with the screen off and no charger. Wall clock, because sleep stops in suspend.
+      # Runs on the first wake (Wi-Fi, alarm) after the limit.
+      h=$(getprop persist.boox.autooff_h); case "$h" in ''|*[!0-9]*) h=24 ;; esac
+      if [ "$h" -gt 0 ] && [ -n "$off_at" ] && [ $(( $(date +%s) - off_at )) -ge $(( h * 3600 )) ] &&
+         [ "$(cat /sys/class/power_supply/usb/online 2>/dev/null)" != 1 ]; then
+        ev "auto power off after ${h} h screen off"; svc power shutdown
+      fi
+    fi
   fi
   sleep 0.25
 done
