@@ -135,3 +135,13 @@ Consequence: replacing `system` with a GSI removes refresh-mode control, ditheri
 - Rejected: run the watchdog only after a screen wake (the 2026-11-20 version). Touch also died while the screen was on, and that version only logged.
 - Do not run `dmesg -c` while diagnosing: it empties the kernel ring buffer, and `logcat -b kernel` keeps only minutes.
 
+## Touchscreen dead with a healthy-looking driver (2026-12-06, cause open)
+
+- Symptom: taps do nothing. The pen produced no events either. Not the 2026-11-20 failure: `drv_irq` ENABLED, `sleep_status` on, `hw_irq_stat` HIGH, and InputReader has `cyttsp5_mt` registered. The controller raised about 25 interrupts per second of tapping (`/proc/interrupts` line `2-0024`), but `getevent` on the touch node showed no events and InputDispatcher's RecentQueue held no motion events. The kernel logged no error during the taps.
+- Context: the first full night after deep sleep was re-enabled (2026-12-05 22:59 to 2026-12-06 08:20, 731 suspends with both input drivers unbound). Touch failed at the first wake.
+- Did not help (all verified with the owner tapping): unbind and bind `2-0024`, `hw_reset`, `ttdl_restart`, writing 0 to `/sys/onyx_misc/cytp_lo_filter` (the probe resets it to 1). A reboot fixed it.
+- Ruled out: a kernel memory leak (slab totals right after a reboot equal those at the failure, `task_group` 89k objects, `kmalloc-128` 558k objects at boot), a file descriptor or process leak (system_server 637 fds, no zombies). The probe logs of the working bind (2026-12-05 22:27) and the failing bind (08:20) are identical. Each bind logs `cyttsp5_setup_sysfs: Error, could not create base directory` and a `wacom_ts` duplicate-sysfs backtrace, on working nights too.
+- No debugfs on this kernel: no dynamic debug for the driver.
+- Detector in `service.sh` section 4: a reader stamps `/dev/.boox_tev` at each touch event. Touch IRQs up by 100 or more with no event for 15 s counts as dead. It saves the state to `/data/adb/boox_touch/<stamp>/` (dmesg, interrupts, input devices, processes holding input nodes, `dumpsys input`), rebinds both drivers, and reboots if touch is dead again within 10 min. `persist.boox.touch.autoreboot=0` turns the reboot off. It is set to 0 on the tablet until the detector has run a day without a false alarm.
+- Injected input (`input tap`, uinput) enters above the kernel driver, so it cannot show this fault. Only real taps can. `booxctl pickup` therefore reads the detector's records.
+

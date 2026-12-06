@@ -36,6 +36,13 @@ def new_dirs(remote_listing: str, have: set[str]) -> list[str]:
     return sorted(n for n in names if re.fullmatch(r"\d{8}-\d{6}", n) and n not in have)
 
 
+def pickup_due(last_t: float | None, now: datetime, every_s: float = 3 * 3600, hours=(8, 21)) -> bool:
+    """A pickup check is due every every_s, only between hours[0]:00 and hours[1]:59 (it lights the panel)."""
+    if not hours[0] <= now.hour <= hours[1]:
+        return False
+    return last_t is None or now.timestamp() - last_t >= every_s
+
+
 class Watch:
     def __init__(self, host: str, out: Path, adb: str = "adb"):
         self.target = host if ":" in host else f"{host}:5555"
@@ -45,6 +52,7 @@ class Watch:
         (self.out / "crash").mkdir(exist_ok=True)
         self.ev_offset = None          # byte offset into boox_events.log; None = first sync
         self.last_log = None           # logcat timestamp of the last synced line
+        self.last_pickup = None        # time of the last pickup check (booxctl pickup)
 
     def event(self, msg: str):
         line = f"{datetime.now().isoformat(timespec='seconds')} {msg}"
@@ -133,6 +141,11 @@ class Watch:
                         self.crashes()
                     self.tablet_events()
                     self.logcat(after_gap=gap)
+                    if pickup_due(self.last_pickup, datetime.now()):
+                        from . import pickup
+                        self.last_pickup = time.time()
+                        rec = pickup.run(self.target, self.out, log=lambda m: None)
+                        self.event(rec["summary"] + (f" drain {rec['drain_per_h']} %/h" if rec.get("drain_per_h") is not None else ""))
                     self.disconnect()
                 elif was_up is not False:
                     down_since = time.time()

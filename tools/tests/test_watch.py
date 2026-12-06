@@ -36,3 +36,14 @@ def test_new_lines_reads_only_growth_and_handles_rotation():
     assert lines == ["a", "b"] and off == 4
     assert new_lines("a\nb\nc\n", off) == (["c"], 6)
     assert new_lines("x\n", 6) == (["x"], 2)          # rotated: shorter file, read from start
+
+
+def test_pickup_due_every_3h_in_daytime_only():
+    from datetime import datetime
+    from booxctl.watch import pickup_due
+    noon = datetime(2026, 12, 6, 12, 0)
+    assert pickup_due(None, noon)
+    assert not pickup_due(noon.timestamp() - 3600, noon)
+    assert pickup_due(noon.timestamp() - 3 * 3600, noon)
+    assert not pickup_due(None, datetime(2026, 12, 6, 23, 30))
+    assert not pickup_due(None, datetime(2026, 12, 6, 6, 59))

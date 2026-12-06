@@ -61,8 +61,9 @@ TP=/sys/bus/i2c/devices/2-0024
 TPD=/sys/bus/i2c/drivers/cyttsp5_i2c_adapter
 WPD=/sys/bus/i2c/drivers/wacom_ts
 DEEP=1; [ "$(getprop persist.boox.deepsleep)" = 0 ] && { DEEP=0; echo boox_nosuspend > /sys/power/wake_lock; }
-inputs() {   # bind|unbind both input drivers
+inputs() {   # bind|unbind both input drivers; the touch reader (section 4b) then reopens the new node
   echo 2-0024 > $TPD/$1 2>/dev/null; echo 0-0009 > $WPD/$1 2>/dev/null
+  pkill -f "getevent -c 1" 2>/dev/null
 }
 bad=0; t=0; tfix=-100
 touch_recover() {
@@ -73,6 +74,37 @@ touch_recover() {
     echo "after: $(head -n1 $TP/drv_irq) / $(cat $TP/sleep_status)"; } >> /data/adb/boox_touch.log 2>&1
   r="$(head -n1 $TP/drv_irq) / $(cat $TP/sleep_status)"
   log -t boox-touch "touch dead ($1 / $2), driver rebound: $r"; ev "touch dead ($1 / $2), rebound: $r"
+}
+# Dead touch with a healthy-looking driver (2026-12-06, after a night of deep sleep): every tap raised
+# controller interrupts (~25/s), drv_irq and sleep_status read ENABLED / on, and no input event came
+# out. A rebind, a controller reset (hw_reset) and a TTDL restart changed nothing; a reboot fixed it.
+# Detector: a reader stamps $TEV at each touch event. Touch IRQs up by >= 100 since the last event
+# and no event for 15 s = dead. Then dump the state to /data/adb/boox_touch/<stamp>/ (for the cause),
+# rebind both drivers, and reboot if it is dead again within 10 min (persist.boox.touch.autoreboot=0
+# turns the reboot off).
+TEV=/dev/.boox_tev
+( while true; do
+    node=$(awk '/Name="cyttsp5_mt"/{f=1} f&&/Handlers=/{if (match($0,/event[0-9]+/)) print substr($0,RSTART,RLENGTH); exit}' /proc/bus/input/devices)
+    # timeout: getevent keeps waiting on a removed node, so look the node up again at least every 30 s
+    if [ -n "$node" ] && timeout 30 getevent -c 1 /dev/input/$node >/dev/null 2>&1; then date +%s > $TEV; sleep 1; else sleep 2; fi
+  done ) &
+tirq() { awk '/ 2-0024$/{s=0; for (i=2; i<=9; i++) s+=$i; print s}' /proc/interrupts; }
+ev_t=$(date +%s); ev_irq=$(tirq); tdead_at=0   # baseline now: IRQs since boot are not "no events"
+tdead() {   # tdead IRQ_COUNT NOW -> true when IRQs rose >= 100 since the last event and none for 15 s
+  read tev < $TEV 2>/dev/null; case "$tev" in ''|*[!0-9]*) tev=0 ;; esac
+  if [ "$tev" -gt "$ev_t" ]; then ev_t=$tev; ev_irq=$1; fi
+  [ $(( $1 - ev_irq )) -ge 100 ] && [ $(( $2 - ev_t )) -ge 15 ]
+}
+touch_dump() {
+  d=/data/adb/boox_touch/$(date +%Y%m%d-%H%M%S); mkdir -p $d
+  dmesg > $d/dmesg.txt 2>&1; cat /proc/interrupts > $d/interrupts.txt; cat /proc/bus/input/devices > $d/input.txt
+  { head -n1 $TP/drv_irq; cat $TP/sleep_status $TP/hw_irq_stat
+    for f in /sys/onyx_misc/cytp_lo_filter /sys/onyx_misc/wacom_pm /sys/power/suspend_stats/*; do echo "$f: $(cat $f)"; done
+    for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null | grep -q input/event && echo "open: $p $(tr '\0' ' ' < $p/cmdline)"; done
+  } > $d/state.txt 2>&1
+  dumpsys input > $d/dumpsys_input.txt 2>&1
+  while [ $(ls /data/adb/boox_touch | wc -l) -gt 10 ]; do rm -rf /data/adb/boox_touch/$(ls /data/adb/boox_touch | head -n1); done
+  echo $d
 }
 
 # 5) Event log on the tablet, so periods away from the Mac's Wi-Fi are not lost:
@@ -102,7 +134,7 @@ while true; do
       off_at=$(date +%s)
     elif [ "$last" = 0 ]; then             # screen on
       [ $DEEP = 1 ] && inputs bind &
-      off_at=
+      off_at=; ev_t=$(date +%s); ev_irq=$(tirq)
       ev "screen on suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
     fi
     last=$p
@@ -127,6 +159,16 @@ while true; do
       irq=; ss=; read irq < $TP/drv_irq 2>/dev/null; read ss < $TP/sleep_status 2>/dev/null
       case "$irq/$ss" in *DISABLED*|*/off) bad=$((bad + 1)) ;; *) bad=0 ;; esac
       if [ $bad -ge 2 ] && [ $((t - tfix)) -ge 10 ]; then touch_recover "$irq" "$ss"; tfix=$t; bad=0; fi
+      ti=$(tirq); now=$(date +%s)
+      if [ -n "$ti" ] && tdead "$ti" "$now"; then
+        d=$(touch_dump)
+        if [ $((now - tdead_at)) -lt 600 ] && [ "$(getprop persist.boox.touch.autoreboot)" != 0 ]; then
+          ev "touch dead again (IRQs, no events), state in $d: rebooting"; svc power reboot
+        else
+          ev "touch dead (IRQs, no events), state in $d: rebinding"; inputs unbind; sleep 1; inputs bind
+        fi
+        tdead_at=$now; ev_t=$(date +%s); ev_irq=$(tirq)
+      fi
     else
       bad=0
       # Auto power off, as the stock firmware does: after persist.boox.autooff_h hours (default 24,

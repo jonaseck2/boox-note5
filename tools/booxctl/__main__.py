@@ -66,7 +66,14 @@ def main(argv=None):
     psk.add_argument("target", help="adb target, e.g. <ip>:5555 (run with the USB cable out)")
     psk.add_argument("--cycles", type=int, default=20)
     psk.add_argument("--off", type=float, default=30, help="seconds asleep per cycle")
+    ppk = sub.add_parser("pickup", help="one scored pass of wake, touch, input, redraw, crashes, sleep (quality baseline)")
+    ppk.add_argument("target", help="tablet host or <ip>:5555")
+    ppk.add_argument("--out", type=Path, default=Path.home() / "boox-backups" / "watch")
     a = ap.parse_args(argv)
+    if a.cmd == "pickup":
+        from . import pickup
+        rec = pickup.run(a.target, a.out)
+        return 0 if rec["checks"] and all(rec["checks"].values()) else 1
     if a.cmd == "soak":
         from . import soak
         return soak.run(a.target, a.cycles, a.off)
