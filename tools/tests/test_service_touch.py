@@ -17,9 +17,9 @@ def tdead_src() -> str:
 
 
 def run(tmp_path, steps) -> list[str]:
-    """steps: (irq_count, now, event_stamp or None). Returns 'dead'/'ok' per step."""
+    """steps: (irq_count, now, event_stamp or None), one per 2-s check. Returns 'dead'/'ok' per step."""
     tev = tmp_path / "tev"
-    lines = [f"TEV={tev}", "ev_t=1000; ev_irq=500", tdead_src()]
+    lines = [f"TEV={tev}", "ev_t=1000; last_irq=500; busy=0", tdead_src()]
     for irq, now, stamp in steps:
         if stamp is not None:
             lines.append(f"echo {stamp} > {tev}")
@@ -28,22 +28,28 @@ def run(tmp_path, steps) -> list[str]:
     return out.stdout.split()
 
 
-def test_irqs_without_events_is_dead(tmp_path):
-    assert run(tmp_path, [(560, 1005, None), (700, 1016, None)]) == ["ok", "dead"]
+def tapping(n, t0=1000, irq0=500, per_check=50, stamp=False):
+    return [(irq0 + per_check * i, t0 + 2 * i, (t0 + 2 * i) if stamp else None) for i in range(1, n + 1)]
 
 
-def test_events_flowing_is_not_dead(tmp_path):
-    steps = [(500 + 60 * i, 1000 + 4 * i, 1000 + 4 * i) for i in range(1, 10)]
+def test_tapping_without_events_is_dead(tmp_path):
+    # 25 IRQs/s for 16 s, no event: dead once 5 busy checks have passed and 15 s without an event.
+    assert run(tmp_path, tapping(8)) == ["ok"] * 7 + ["dead"]
+
+
+def test_tapping_with_events_is_not_dead(tmp_path):
+    assert run(tmp_path, tapping(20, stamp=True)) == ["ok"] * 20
+
+
+def test_idle_controller_interrupts_are_not_dead(tmp_path):
+    """The idle controller interrupts 1-2 times per second (2026-12-06: 91 in 45 s, nobody touching).
+    The first detector counted those as taps and fired 26 s after start."""
+    assert run(tmp_path, tapping(200, per_check=4)) == ["ok"] * 200
+
+
+def test_an_event_resets_the_count(tmp_path):
+    steps = tapping(4) + [(750, 1010, 1010)] + tapping(4, t0=1010, irq0=750)
     assert run(tmp_path, steps) == ["ok"] * 9
-
-
-def test_no_touch_is_not_dead(tmp_path):
-    assert run(tmp_path, [(505, 1100, None), (510, 5000, None)]) == ["ok", "ok"]
-
-
-def test_event_moves_the_baseline(tmp_path):
-    # 300 IRQs, but an event at 1020 rebased the count to 800: only 0 since, not dead at 1040.
-    assert run(tmp_path, [(800, 1020, 1020), (800, 1040, None), (950, 1040, None)]) == ["ok", "ok", "dead"]
 
 
 def test_baseline_is_set_at_start():
@@ -51,5 +57,5 @@ def test_baseline_is_set_at_start():
     touchscreen 15 s after service.sh started, and it rebound the drivers under the user."""
     src = SERVICE.read_text()
     init = re.search(r"^ev_t=(.*)$", src, re.M)
-    assert init and "date +%s" in init.group(1) and "tirq" in init.group(1)
+    assert init and "date +%s" in init.group(1) and "last_irq=$(tirq)" in init.group(1)
     assert init.start() < src.index("while true; do\n  read p")

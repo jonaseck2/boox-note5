@@ -78,8 +78,9 @@ touch_recover() {
 # Dead touch with a healthy-looking driver (2026-12-06, after a night of deep sleep): every tap raised
 # controller interrupts (~25/s), drv_irq and sleep_status read ENABLED / on, and no input event came
 # out. A rebind, a controller reset (hw_reset) and a TTDL restart changed nothing; a reboot fixed it.
-# Detector: a reader stamps $TEV at each touch event. Touch IRQs up by >= 100 since the last event
-# and no event for 15 s = dead. Then dump the state to /data/adb/boox_touch/<stamp>/ (for the cause),
+# Detector: a reader stamps $TEV at each touch event. A 2-s check with >= 10 touch IRQs is "busy" (the
+# idle controller interrupts 1-2 times per second, a finger ~25). 5 busy checks since the last event and
+# no event for 15 s = dead. Then dump the state to /data/adb/boox_touch/<stamp>/ (for the cause),
 # rebind both drivers, and reboot if it is dead again within 10 min (persist.boox.touch.autoreboot=0
 # turns the reboot off).
 TEV=/dev/.boox_tev
@@ -89,11 +90,12 @@ TEV=/dev/.boox_tev
     if [ -n "$node" ] && timeout 30 getevent -c 1 /dev/input/$node >/dev/null 2>&1; then date +%s > $TEV; sleep 1; else sleep 2; fi
   done ) &
 tirq() { awk '/ 2-0024$/{s=0; for (i=2; i<=9; i++) s+=$i; print s}' /proc/interrupts; }
-ev_t=$(date +%s); ev_irq=$(tirq); tdead_at=0   # baseline now: IRQs since boot are not "no events"
-tdead() {   # tdead IRQ_COUNT NOW -> true when IRQs rose >= 100 since the last event and none for 15 s
+ev_t=$(date +%s); last_irq=$(tirq); busy=0; tdead_at=0   # baseline now, not at boot
+tdead() {   # tdead IRQ_COUNT NOW (every 2 s) -> true when touched for 5 checks with no event for 15 s
   read tev < $TEV 2>/dev/null; case "$tev" in ''|*[!0-9]*) tev=0 ;; esac
-  if [ "$tev" -gt "$ev_t" ]; then ev_t=$tev; ev_irq=$1; fi
-  [ $(( $1 - ev_irq )) -ge 100 ] && [ $(( $2 - ev_t )) -ge 15 ]
+  if [ "$tev" -gt "$ev_t" ]; then ev_t=$tev; busy=0; fi
+  [ $(( $1 - last_irq )) -ge 10 ] && busy=$((busy + 1)); last_irq=$1
+  [ $busy -ge 5 ] && [ $(( $2 - ev_t )) -ge 15 ]
 }
 touch_dump() {
   d=/data/adb/boox_touch/$(date +%Y%m%d-%H%M%S); mkdir -p $d
@@ -134,7 +136,7 @@ while true; do
       off_at=$(date +%s)
     elif [ "$last" = 0 ]; then             # screen on
       [ $DEEP = 1 ] && inputs bind &
-      off_at=; ev_t=$(date +%s); ev_irq=$(tirq)
+      off_at=; ev_t=$(date +%s); last_irq=$(tirq); busy=0
       ev "screen on suspends=$(cat /sys/power/suspend_stats/success)/$(cat /sys/power/suspend_stats/fail)"
     fi
     last=$p
@@ -167,7 +169,7 @@ while true; do
         else
           ev "touch dead (IRQs, no events), state in $d: rebinding"; inputs unbind; sleep 1; inputs bind
         fi
-        tdead_at=$now; ev_t=$(date +%s); ev_irq=$(tirq)
+        tdead_at=$now; ev_t=$(date +%s); last_irq=$(tirq); busy=0
       fi
     else
       bad=0
