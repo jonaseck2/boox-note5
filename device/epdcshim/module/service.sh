@@ -15,6 +15,51 @@ until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done
 settings put global window_animation_scale 0
 settings put global transition_animation_scale 0
 settings put global animator_duration_scale 0
+# Remove LineageOS apps and phone/SIM apps for user 0, once per package (owner request 2026-12-06: an
+# AOSP / Pixel-like set, and the Note5 has no modem or camera).
+# `pm uninstall -k --user 0` keeps the APK in /system: `pm install-existing <package>` brings one back,
+# and this script never removes it again (it records each package in $DONE).
+# Kept on purpose: com.android.phone, the telephony/contacts/calendar providers, MmsService and
+# CarrierConfig (the framework binds them even without a modem), Contacts (Google contact sync UI),
+# LineageParts/LineageSettingsProvider (Settings pages depend on them), TrebleApp (GSI hardware settings).
+DONE=/data/adb/boox_debloat.done
+PKGS="
+org.lineageos.jelly
+org.lineageos.twelve
+org.lineageos.recorder
+org.lineageos.etar
+org.lineageos.glimpse
+org.lineageos.aperture
+com.google.android.apps.googlecamera.fishfood
+org.lineageos.camelot
+org.lineageos.audiofx
+org.lineageos.profiles
+com.android.gallery3d
+com.stevesoltys.seedvault
+org.calyxos.backup.contacts
+com.android.dialer
+com.android.messaging
+com.android.stk
+com.android.simappdialog
+com.android.cellbroadcastreceiver
+com.android.emergency
+com.android.carrierdefaultapp
+com.android.calllogbackup
+com.android.smspush
+org.lineageos.mediatek.incallservice
+"
+debloat() {
+  touch $DONE
+  for p in $PKGS; do
+    grep -qx "$p" $DONE && continue
+    if pm path "$p" >/dev/null 2>&1; then
+      r=$(pm uninstall -k --user 0 "$p" 2>&1)
+      echo "$(date '+%F %T') debloat $p: $r" >> /data/adb/boox_events.log
+    fi
+    echo "$p" >> $DONE
+  done
+}
+debloat &
 
 # Wi-Fi adb on port 5555, so the tablet can be used and monitored without a cable (booxctl watch).
 # This build ships ro.adb.secure=0 (no key check): on Wi-Fi that is a root shell for anyone on the
