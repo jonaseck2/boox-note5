@@ -145,3 +145,10 @@ Consequence: replacing `system` with a GSI removes refresh-mode control, ditheri
 - Detector in `service.sh` section 4: a reader stamps `/dev/.boox_tev` at each touch event. A 2-s check with 10 or more touch IRQs counts as busy: the idle controller interrupts 1–2 times per second, a finger about 25. Five busy checks with no event for 15 s counts as dead. The first version counted total IRQs and fired on idle interrupts 26 s after start. It saves the state to `/data/adb/boox_touch/<stamp>/` (dmesg, interrupts, input devices, processes holding input nodes, `dumpsys input`), rebinds both drivers, and reboots if touch is dead again within 10 min. `persist.boox.touch.autoreboot=0` turns the reboot off. It is set to 0 on the tablet until the detector has run a day without a false alarm.
 - Injected input (`input tap`, uinput) enters above the kernel driver, so it cannot show this fault. Only real taps can. `booxctl pickup` therefore reads the detector's records.
 
+
+## Idle panel updates and per-app themes (2026-12-06)
+
+- Measure idle panel activity with the EPDC frame counter: `frame[N:` in `/sys/class/sepdc/debug/status`, read twice 10 s apart. The home screen idles at 18–19 frames per 10 s.
+- The all-apps drawer idled at 171–180 frames per 10 s. Cause: LineageOS sets the launcher's `clock_component_name` to DeskClock, so the launcher redraws the Clock icon's second hand every second (EPDC trace: one 55x41 update at the icon per second). Fix: `device/overlays/launcher/res/values/strings.xml` sets it to empty. After the fix: 18 frames per 10 s.
+- Play Store has its own theme setting (profile > Settings > General > Theme), independent of the system theme. It was Dark while the system was light. Set to System default on the tablet on 2026-12-06. A dark Play Store toggles the shim between its light and dark profiles and shows ghosting.
+- Open: the drawer renders a uniform grey (198) although `shade_panel_scrim_color` and `materialColorSurfaceDim` both resolve to white.

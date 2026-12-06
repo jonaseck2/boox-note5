@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No live clock icon: LineageOS points this at DeskClock, and the launcher then redraws the icon's
+         second hand every second. On the panel that is one update per second wherever the Clock icon
+         shows (2026-12-06: all-apps drawer, 55x41 px at the icon, ~17 EPDC frames/s while idle). -->
+    <string name="clock_component_name" translatable="false"></string>
+</resources>
