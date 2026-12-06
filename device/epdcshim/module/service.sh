@@ -48,8 +48,18 @@ com.android.calllogbackup
 com.android.smspush
 org.lineageos.mediatek.incallservice
 "
+# AOSP app -> Google replacement: the AOSP one goes only once its replacement is installed (Play Store).
+REPLACE="
+com.android.contacts:com.google.android.contacts
+com.android.deskclock:com.google.android.deskclock
+com.android.calculator2:com.google.android.calculator
+"
 debloat() {
   touch $DONE
+  for r in $REPLACE; do pm path "${r#*:}" >/dev/null 2>&1 && PKGS="$PKGS ${r%%:*}"; done
+  # DocumentsUI stays (it is the system file picker); only its launcher icon goes once Files by Google is in
+  pm path com.google.android.apps.nbu.files >/dev/null 2>&1 &&
+    pm disable --user 0 com.android.documentsui/.LauncherActivity >/dev/null 2>&1   # disable-user resets a component to default
   for p in $PKGS; do
     grep -qx "$p" $DONE && continue
     if pm path "$p" >/dev/null 2>&1; then
